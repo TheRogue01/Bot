@@ -1,0 +1,99 @@
+# Telegram downloader bot
+
+Send a link from TikTok, Instagram, YouTube, X, Pinterest, Facebook, Snapchat or Likee and get the video back.
+Includes MP3 extraction, music search, group and inline mode, forced channel subscription, and an admin panel.
+Texts are in Uzbek, Russian and English.
+
+## What it does
+
+**For users**
+- Paste a link to get the video (or a photo album for Instagram/X carousels).
+- Tap **🎵 MP3** under any video to get the audio only.
+- Type a song name, then pick a track from the list to get the MP3.
+- Add the bot to a group, and shared links turn into playable videos. Errors stay silent there.
+- In any chat, type `@yourbot <link>` (inline mode).
+- `/lang` changes the language. It's picked automatically from the user's Telegram language.
+- A link that someone already downloaded is sent instantly from Telegram's cache.
+
+**Forced subscription**
+- Admins connect one or more channels in `/admin → 📡 Required channels`.
+- Users must join all active channels before downloading. They see "Join" buttons and a "✅ Check" button,
+  and the link they sent is downloaded right after they pass the check.
+- Channels can be paused, resumed or removed at any time. Admins are never asked to join.
+- If the bot loses admin rights in a channel, users aren't locked out and admins get an alert.
+
+**Admin panel (`/admin`, only for IDs in `ADMIN_IDS`)**
+- 📊 Statistics: users, new and active users, users who blocked the bot, downloads by platform.
+- 📢 Broadcast any message (text, photo, video...) to all users, with a final delivery report.
+- 🚫 Ban and unban users (also `/ban ID` and `/unban ID`).
+- Automatic alerts when a platform's downloads start failing, or on unexpected errors.
+
+Built-in limits: one download at a time per user, a short cooldown between requests, and at most
+`MAX_CONCURRENT_DOWNLOADS` downloads at once. Files are deleted right after they're sent.
+
+## Setup
+
+### 1. Create the bot
+1. In Telegram, open **@BotFather** and send `/newbot`. Copy the token.
+2. Still in BotFather:
+   - `/setinline` → choose your bot → type a placeholder like `Paste a link`
+   - `/setinlinefeedback` → choose your bot → `Enabled`
+   - `/setprivacy` → choose your bot → `Disable` (so it can see links in groups)
+3. Get your own user ID from **@userinfobot**.
+
+### 2. Optional: storage channel for inline mode
+Create a private channel, add the bot as an admin, and put its ID (starts with `-100`) in `STORAGE_CHAT_ID`.
+To find the ID, forward a post from that channel to @userinfobot. Without it, inline mode only sends people to the bot.
+
+### 3. Run it on a server (recommended, files up to 2 GB)
+You need a Linux server with Docker, for example a $5–10/month VPS.
+
+1. Get `api_id` and `api_hash` at https://my.telegram.org → *API development tools*.
+2. Copy the project to the server, then:
+   ```bash
+   cp .env.example .env      # fill in BOT_TOKEN, ADMIN_IDS, TELEGRAM_API_ID, TELEGRAM_API_HASH
+   curl "https://api.telegram.org/bot<YOUR_TOKEN>/logOut"   # one time only: moves the bot to your own API server
+   docker compose up -d --build
+   docker compose logs -f bot
+   ```
+3. Open your bot in Telegram, send `/start`, then `/admin`.
+
+### Or run it on your own computer (for testing, 50 MB limit)
+Requires Python 3.11+ and ffmpeg.
+```bash
+pip install -r requirements.txt
+cp .env.example .env        # fill in BOT_TOKEN and ADMIN_IDS; leave TELEGRAM_API_* empty
+python -m app.main
+```
+If you already ran `logOut` for the local server, wait 10 minutes before using the bot with the normal API again.
+
+### 4. Connect your channels
+1. Add the bot as an **admin** to each channel (with the "Invite users" right for private channels).
+2. In the bot: `/admin → 📡 Required channels → ➕ Add channel`, then send `@channelname`, the channel ID,
+   or forward any post from it.
+
+## Upkeep
+- Sites change often. yt-dlp updates itself every time the container starts, so `docker compose restart bot`
+  is usually the fix when a platform stops working. You'll get an alert in Telegram when that happens.
+- If Instagram or YouTube block the server, export cookies from a logged-in browser (Netscape format)
+  to `data/cookies.txt`. Use a spare account, not your personal one.
+- Data (users, channels, cache) is stored in `data/bot.db`. Back it up from time to time.
+
+## Legal note
+Downloading from YouTube, Instagram, TikTok and others is against their terms of service, and copyright
+owners can file complaints that get a bot removed. Present the bot as a way to save content you're allowed to
+save, act quickly on takedown requests, and keep a backup bot username ready.
+
+## Project layout
+```
+app/
+  main.py          start-up, error alerts, bot commands
+  config.py        settings from .env
+  db.py            SQLite: users, channels, cache, stats
+  downloader.py    yt-dlp wrapper and music search
+  services.py      subscription check, sending, alerts, rate limits
+  i18n.py          uz / ru / en texts
+  middlewares.py   user registration, language, bans
+  handlers/        start, download, inline, admin
+tests/             run with: pip install pytest && pytest
+```
