@@ -207,7 +207,7 @@ def failing_youtube(monkeypatch, tmp_path, error, works_from=99):
 def test_refused_youtube_is_asked_with_other_players(monkeypatch, tmp_path, no_waiting, error):
     asked = failing_youtube(monkeypatch, tmp_path, error, works_from=3)
     assert [q.height for q in downloader._qualities_sync("https://youtu.be/abcdefghijk").videos] == [720]
-    assert asked == [None, ["tv_downgraded"], ["visionos", "web_safari"]]
+    assert asked == [["visionos"], None, ["tv_downgraded"]]
 
 
 @pytest.mark.parametrize("error", ["Private video. Sign in if you've been granted access",
@@ -235,7 +235,7 @@ def test_download_reuses_the_quality_answer_once(monkeypatch, tmp_path, no_waiti
     monkeypatch.setattr(yt_dlp.YoutubeDL, "process_ie_result", process)
     result = downloader._download_sync("https://www.youtube.com/watch?v=abcdefghijk", audio=False, quality=720)
     # The saved answer was tried first. After it failed, YouTube was asked afresh with another player.
-    assert processed == ["abcdefghijk", "ID"] and asked == [["tv_downgraded"]]
+    assert processed == ["abcdefghijk", "ID"] and asked == [None]
     assert result.files[0].kind == "video"
 
 
@@ -284,3 +284,26 @@ def test_what_users_are_told(text, key):
     assert post_problem(downloader.DownloadFailed(text)) == key
     if key:
         assert not downloader._worth_retrying(downloader.DownloadFailed(text))
+
+
+@pytest.mark.parametrize("source, song, expected", [
+    ("a.m4a", True, ".m4a"), ("a.mp3", True, ".mp3"), ("a.webm", True, ".mp3"), ("a.m4a", False, ".mp3")])
+def test_songs_are_only_converted_when_needed(monkeypatch, tmp_path, source, song, expected):
+    monkeypatch.setattr(downloader, "config", type("C", (), {
+        "download_dir": str(tmp_path / "dl"), "max_file_mb": 50, "cookies_file": "", "max_concurrent_downloads": 1})())
+    monkeypatch.setattr(downloader, "_semaphore", None)
+    root = tmp_path / "www"
+    root.mkdir()
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=2", str(root / source)], check=True)
+    codec = {"a.m4a": "mp4a.40.2", "a.mp3": "mp3", "a.webm": "opus"}[source]
+    info = {"id": "S", "title": "Song", "extractor": "x", "extractor_key": "X", "webpage_url": "https://x/s",
+            "formats": [{"format_id": "0", "url": (root / source).as_uri(), "ext": source[2:], "vcodec": "none",
+                         "acodec": codec}]}
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info",
+                        lambda self, url, **kw: self.process_ie_result(info, download=True))
+    base = downloader._base_opts
+    monkeypatch.setattr(downloader, "_base_opts", lambda *a: {**base(*a), "enable_file_urls": True})
+    result = asyncio.run(downloader.download("https://vimeo.com/1", audio=True, song=song))
+    assert [os.path.splitext(f.path)[1] for f in result.files] == [expected]
+    assert result.files[0].kind == "audio" and list(result.timings) == ["queue", "ask", "download", "convert"]
+    result.cleanup()
