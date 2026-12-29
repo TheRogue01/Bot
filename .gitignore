@@ -1,5 +1,6 @@
 .env
 data/
+cookies/
 downloads/
 .venv/
 __pycache__/
