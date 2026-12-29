@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent, Update
 
 from . import db
@@ -89,6 +90,27 @@ def make_dispatcher(bot: Bot) -> Dispatcher:
     return dp
 
 
+async def until_connected(call):
+    """Repeat a call while Telegram can't be reached, so a start without internet only waits for it.
+    Other errors, such as a wrong token, are raised."""
+    wait = 2
+    while True:
+        try:
+            return await call()
+        except (TelegramNetworkError, TelegramServerError, TelegramRetryAfter) as e:
+            wait = max(wait, getattr(e, "retry_after", 0))
+            log.warning("Can't reach Telegram, trying again in %s s: %s", wait, e)
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, 60)
+
+
+async def show_commands(bot: Bot) -> None:
+    try:
+        await until_connected(lambda: set_commands(bot))
+    except Exception:  # noqa: BLE001 - the menu button is no reason to stop the bot
+        log.exception("Could not set the command list")
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if not config.bot_token:
@@ -96,18 +118,22 @@ async def main() -> None:
     if not config.admin_ids:
         log.warning("ADMIN_IDS is empty: nobody can open /admin.")
 
-    await db.init(config.db_path)
-    bot = make_bot()
-    dp = make_dispatcher(bot)
-
-    me = await bot.me()
-    log.info("Starting @%s (file limit %s MB)", me.username, config.max_file_mb)
-    await set_commands(bot)
+    bot = commands = None
     try:
+        await db.init(config.db_path)
+        bot = make_bot()
+        dp = make_dispatcher(bot)
+        me = await until_connected(bot.me)
+        log.info("Starting @%s (file limit %s MB)", me.username, config.max_file_mb)
+        commands = asyncio.create_task(show_commands(bot))
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        if commands:
+            commands.cancel()
+        # The database runs in its own thread. Left open, it keeps a crashed bot "running", so Docker never restarts it.
         await db.close()
-        await bot.session.close()
+        if bot:
+            await bot.session.close()
 
 
 if __name__ == "__main__":

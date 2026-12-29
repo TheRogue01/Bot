@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 os.environ.setdefault("BOT_TOKEN", "123:abc")
@@ -748,3 +749,50 @@ def test_database_from_the_old_version(tmp_path):
         assert await db.get_quality(5) == 720
         await db.close()
     asyncio.run(go())
+
+
+START = """
+import asyncio, sys
+from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError
+from aiogram.methods import GetMe
+from aiogram.types import User
+from app import main
+calls = []
+
+async def request(self, bot, method, timeout=None):
+    calls.append(method)
+    if sys.argv[1] == "bad token":
+        raise TelegramUnauthorizedError(method=method, message="Unauthorized")
+    if len(calls) in (1, 2, 4):  # 4 is the first command list
+        raise TelegramNetworkError(method=method, message="Request timeout error")
+    return User(id=1, is_bot=True, first_name="b", username="b") if isinstance(method, GetMe) else True
+
+async def nap(seconds, real=asyncio.sleep):
+    print("wait", seconds, flush=True)
+    await real(0)
+
+async def polling(self, bot, **kw):
+    print("polling", (await bot.me()).username, flush=True)
+    while len(calls) < 9:
+        await real_sleep(0.01)
+    raise RuntimeError("crash while running")
+
+real_sleep = asyncio.sleep
+main.Session.make_request = request
+main.Dispatcher.start_polling = polling
+main.asyncio.sleep = nap
+asyncio.run(main.main())
+"""
+
+
+@pytest.mark.parametrize("case, output, error", [
+    ("no internet", ["wait 2", "wait 4", "polling b", "wait 2"], "crash while running"),
+    ("bad token", [], "Unauthorized"),
+])
+def test_start_waits_for_internet_and_a_crash_ends_the_process(tmp_path, case, output, error):
+    """A crash has to end the process: Docker only restarts a bot that has exited."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {**os.environ, "BOT_TOKEN": "123:abc", "ADMIN_IDS": "1", "DB_PATH": str(tmp_path / "b.db"), "PYTHONPATH": root}
+    done = subprocess.run([sys.executable, "-c", START, case], env=env, cwd=root, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and error in done.stderr.splitlines()[-1]
+    assert done.stdout.splitlines() == output
