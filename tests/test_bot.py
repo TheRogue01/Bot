@@ -16,13 +16,14 @@ import pytest  # noqa: E402
 from aiogram import Bot  # noqa: E402
 from aiogram.client.default import DefaultBotProperties  # noqa: E402
 from aiogram.client.session.base import BaseSession  # noqa: E402
-from aiogram.exceptions import TelegramBadRequest  # noqa: E402
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter  # noqa: E402
+from aiogram.methods import AnswerCallbackQuery, SendAudio, SendMessage  # noqa: E402
 from aiogram.types import (  # noqa: E402
     Audio, CallbackQuery, Chat, ChatMemberLeft, ChatMemberMember, ChatMemberUpdated, File, FSInputFile, InaccessibleMessage,
     Message, MessageEntity, PhotoSize, Update, User, Video, VideoNote, Voice,
 )
 
-from app import charts, db, downloader, i18n, main, media, services, songs, ui  # noqa: E402
+from app import charts, db, downloader, i18n, main, media, net, services, songs, ui  # noqa: E402
 from app.handlers import download as dl  # noqa: E402
 from app.handlers import music  # noqa: E402
 
@@ -246,7 +247,7 @@ def world(clip, monkeypatch):
         w.alerts.append(text)
     for module in (dl, music):
         monkeypatch.setattr(module, "download", w.download)
-    monkeypatch.setattr(music, "search_music", w.search)
+    monkeypatch.setattr(songs, "search_music", w.search)
     monkeypatch.setattr(music, "recognize", recognize)
     monkeypatch.setattr(services, "alert_admins", alert)
     monkeypatch.setattr(main, "alert_admins", alert)
@@ -344,6 +345,8 @@ async def test_video_and_its_buttons(phone, world, monkeypatch):
 
     await phone.tap("🎵 MP3", video)
     song = phone.last
+    assert len(world.downloads) == 1, "the MP3 is made from the video in Telegram, not downloaded again"
+    assert song.audio.title == "Song <1>"
     assert song.audio and phone.labels() == ["❤️ Save", "🎛 Effects"]
 
     await phone.tap("🔎 Find music", video)
@@ -572,6 +575,86 @@ def test_soundcloud_choice():
     assert songs.pick(title, 211, found) == ["Shakira - Waka Waka Live"]
     assert songs.pick(title, 150, found) == []
     assert songs.pick("Shakira - Waka Waka (sped up)", 166, found) == ["Shakira - Waka Waka (sped up)"]
+
+
+@scenario
+async def test_mp3_when_the_video_cannot_be_fetched(phone, world, monkeypatch):
+    await phone.send("https://www.tiktok.com/@a/video/1")
+    video = phone.last
+
+    async def broken(*a, **k):
+        raise RuntimeError("file is gone")
+    monkeypatch.setattr(media, "extract_song", broken)
+    await phone.tap("MP3", video)
+    assert phone.last.audio and world.downloads[-1] == ("https://tiktok.com/@a/video/1", True, None)
+
+
+@scenario
+async def test_search_without_youtube(phone, world, monkeypatch):
+    async def broken(*a, **k):
+        raise RuntimeError("YouTube is down")
+    monkeypatch.setattr(songs, "search_music", broken)
+    monkeypatch.setattr(songs, "_search", lambda q: [
+        {"id": 5, "title": "Preview", "duration": 30.0}, {"id": 77, "title": "Song", "uploader": "A", "duration": 99.5}])
+    await phone.send("song")
+    assert "Preview" not in phone.text
+    await phone.tap("1")
+    assert phone.last.audio and world.downloads == [("https://api.soundcloud.com/tracks/77", True, None)]
+
+
+@scenario
+async def test_dead_button_is_answered(phone, world, monkeypatch):
+    await phone.send("/help")
+    for data in ("something:old", "rv", "lib:add"):
+        await phone.raw_tap(data, phone.last)
+        assert "too old" in phone.tg.toasts[-1]
+
+
+def test_connection_rules(monkeypatch):
+    waits = []
+
+    async def nap(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(net.asyncio, "sleep", nap)
+
+    async def go():
+        seen = []
+
+        async def call(bot, method, timeout):
+            seen.append(timeout)
+            if len(seen) == 1:
+                raise TelegramRetryAfter(method, "slow down", 3)
+            return "ok"
+        assert await net.patient(call, None, SendAudio(chat_id=1, audio=FSInputFile("x")), None) == "ok"
+        assert seen == [net.FILE_TIMEOUT] * 2 and waits == [3.5]
+        assert await net.patient(call, None, SendMessage(chat_id=1, text="x"), 7) == "ok" and seen[-1] == 7
+
+        async def expired(bot, method, timeout):
+            raise TelegramBadRequest(method, "Bad Request: query is too old and response timeout expired")
+        assert await net.patient(expired, None, AnswerCallbackQuery(callback_query_id="1"), None)
+        with pytest.raises(TelegramBadRequest):
+            await net.patient(expired, None, SendMessage(chat_id=1, text="x"), None)
+    asyncio.run(go())
+
+
+def test_big_uploads_get_more_than_a_minute(tmp_path, monkeypatch):
+    """The shortcut methods must reach Telegram with the long timeout, which aiogram alone doesn't do."""
+    path = tmp_path / "a.mp3"
+    path.write_bytes(b"x")
+    seen = []
+
+    async def real(self, bot, method, timeout=None):
+        seen.append(timeout)
+        return True
+    monkeypatch.setattr(net.AiohttpSession, "make_request", real)
+
+    async def go():
+        bot = Bot("123:abc", session=net.Session())
+        message = Message(message_id=1, date=NOW, chat=Chat(id=1, type="private")).as_(bot)
+        await message.reply_audio(FSInputFile(path))
+        await message.reply("hi")
+    asyncio.run(go())
+    assert seen == [net.FILE_TIMEOUT, None]
 
 
 @scenario

@@ -9,7 +9,7 @@ from pathlib import Path
 from aiogram import Bot
 
 from .config import config
-from .downloader import TooBig
+from .downloader import MediaFile, Result, TooBig
 
 # Telegram's own servers only let bots fetch files up to 20 MB. A local Bot API server has no such limit.
 CLOUD_FETCH_LIMIT_MB = 20
@@ -44,7 +44,7 @@ async def fetched(bot: Bot, media):
     folder = tempfile.mkdtemp()
     path = os.path.join(folder, "in")
     try:
-        file = await bot.get_file(media.file_id, request_timeout=FETCH_TIMEOUT)
+        file = await bot.get_file(media.file_id)
         await bot.download_file(file.file_path, destination=path, timeout=FETCH_TIMEOUT)
         if config.bot_api_url:
             # The local Bot API server keeps its own copy; remove it so the disk doesn't fill up.
@@ -87,3 +87,16 @@ async def to_round(path: str) -> str:
         "-movflags", "+faststart", out,
     )
     return out
+
+
+async def extract_song(bot: Bot, video, title: str) -> Result:
+    """The sound of a video that is already in Telegram, so the site doesn't have to be asked again."""
+    async with fetched(bot, video) as path:
+        folder = tempfile.mkdtemp()
+        out = os.path.join(folder, "audio.mp3")
+        try:
+            await _ffmpeg("-i", path, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", out)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+    return Result(folder, title, None, [MediaFile(out, "audio", duration=video.duration)])

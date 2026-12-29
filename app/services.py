@@ -134,9 +134,6 @@ class UserJob:
 
 # ---------- sending ----------
 
-UPLOAD_TIMEOUT = 900
-
-
 def video_keyboard(link_id: int, lang: str) -> InlineKeyboardMarkup:
     return keyboard(
         [btn(t(lang, "audio_btn"), f"a:{link_id}", BLUE), btn(t(lang, "music_btn"), f"f:{link_id}")],
@@ -183,13 +180,13 @@ async def send_result(message: Message, result: Result, caption: str, markup=Non
         if f.kind == "video":
             return await message.reply_video(
                 src, caption=caption, reply_markup=markup, supports_streaming=True,
-                width=f.width, height=f.height, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,
+                width=f.width, height=f.height, duration=f.duration,
             )
         if f.kind == "photo":
-            return await message.reply_photo(src, caption=caption, request_timeout=UPLOAD_TIMEOUT)
+            return await message.reply_photo(src, caption=caption)
         return await message.reply_audio(
             src, caption=caption, reply_markup=markup, title=result.title or None,
-            performer=result.performer, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,
+            performer=result.performer, duration=f.duration,
         )
     # Carousel: send as albums of up to 10.
     media = []
@@ -200,7 +197,7 @@ async def send_result(message: Message, result: Result, caption: str, markup=Non
                                          width=f.width, height=f.height, duration=f.duration))
         else:
             media.append(InputMediaPhoto(media=FSInputFile(f.path), caption=cap))
-    await message.reply_media_group(media, request_timeout=UPLOAD_TIMEOUT)
+    await message.reply_media_group(media)
     return None
 
 

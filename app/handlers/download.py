@@ -5,16 +5,17 @@ import re
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, Video
 from aiogram.utils.chat_action import ChatActionSender
 
-from .. import db, services, songs
+from .. import db, media, services, songs
 from ..config import config
 from ..downloader import (
     AUDIO_ONLY,
     QUALITIES,
     URL_RE,
     DownloadFailed,
+    Result,
     TooBig,
     download,
     list_qualities,
@@ -115,9 +116,31 @@ async def offer_qualities(message: Message, bot: Bot, user_id: int, url: str, la
         await _delete(status)
 
 
+async def _get(bot: Bot, url: str, platform: str, audio: bool, quality: int | None, report, source: Video | None) -> Result:
+    """Try the ways to get this file, from the most dependable to the least."""
+    if audio and source:
+        try:
+            return await media.extract_song(bot, source, await db.cached_title(normalize(url)))
+        except Exception as e:  # noqa: BLE001 - too big to fetch, or no sound in it
+            log.info("Couldn't use the video in Telegram for %s: %r", url, e)
+    try:
+        return await download(url, audio=audio, quality=quality, progress=report)
+    except DownloadFailed as e:
+        song = songs.known(url) if audio and platform == "youtube" else None
+        result = await songs.from_soundcloud(*song, report) if song else None
+        if result is None:
+            raise
+        log.info("YouTube refused %s, sent it from SoundCloud: %s", url, e)
+        return result
+
+
 async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang: str,
-                       audio: bool = False, quiet: bool = False, quality: int | None = None) -> None:
-    """Download `url` and reply to `message`. quiet=True (groups) means no error messages."""
+                       audio: bool = False, quiet: bool = False, quality: int | None = None,
+                       source: Video | None = None) -> None:
+    """Download `url` and reply to `message`. quiet=True (groups) means no error messages.
+
+    source = the same video in Telegram; an MP3 is then made from it without asking the site again.
+    """
     platform = platform_of(url)
     if platform is None:
         if not quiet:
@@ -174,15 +197,7 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
                 await progress.begin()
             action = "upload_voice" if audio else "upload_video"
             async with ChatActionSender(bot=bot, chat_id=message.chat.id, action=action):
-                report = progress.report if progress else None
-                try:
-                    result = await download(url, audio=audio, quality=quality, progress=report)
-                except DownloadFailed as e:
-                    song = songs.known(url) if audio and platform == "youtube" else None
-                    result = await songs.from_soundcloud(*song, report) if song else None
-                    if result is None:
-                        raise
-                    log.info("YouTube refused %s, sent it from SoundCloud: %s", url, e)
+                result = await _get(bot, url, platform, audio, quality, progress.report if progress else None, source)
                 sent = await services.send_result(message, result, caption, markup)
             if sent and (fid := services.file_id_of(sent)):
                 await db.cache_put(key, fid[0], fid[1], result.title)
@@ -259,7 +274,7 @@ async def on_audio_button(call: CallbackQuery, bot: Bot, lang: str) -> None:
     if call.message.chat.type == ChatType.PRIVATE:
         if not await gate(call.message, bot, call.from_user.id, lang, url, audio=True):
             return
-    await process_link(call.message, bot, call.from_user.id, url, lang, audio=True)
+    await process_link(call.message, bot, call.from_user.id, url, lang, audio=True, source=call.message.video)
 
 
 # ---------- quality buttons ----------
