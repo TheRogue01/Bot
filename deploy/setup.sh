@@ -41,6 +41,7 @@ if [ ! -f .env ]; then
 fi
 
 echo "== Starting the bot"
+sudo docker compose pull telegram-bot-api
 sudo docker compose up -d --build
 sleep 15
 sudo docker compose ps
