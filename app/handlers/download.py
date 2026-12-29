@@ -49,12 +49,9 @@ POST_PROBLEMS = (
     # YouTube says "Video unavailable ... try again later" when it limits us: the video itself is fine.
     (None, re.compile(r"try again later", re.I)),
     ("err_live", re.compile(r"live stream|live event will begin|premieres in", re.I)),
-    ("err_restricted", re.compile(r"isn.t available to everyone|certain audiences|available in your country"
+    ("err_restricted", re.compile(r"isn.t available to everyone|certain audiences|available in your (?:country|region)"
                                   r"|geo.?restrict|from your location|blocked it (in|on)", re.I)),
     ("err_age", re.compile(r"confirm your age|age.restricted|inappropriate for some users", re.I)),
-    ("err_restricted", re.compile(r"isn.t available to everyone|can.t be seen by certain audiences"
-                                  r"|not available in your (country|region)", re.I)),
-    ("err_live", re.compile(r"live stream|live event", re.I)),
     ("err_private", re.compile(r"\bprivate (video|account|post|profile|user)|video is private|account is private"
                                r"|members.only|only available to followers", re.I)),
     ("err_gone", re.compile(r"HTTP Error 404|does not exist|has been (removed|deleted)|no longer available"
