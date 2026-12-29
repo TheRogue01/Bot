@@ -751,6 +751,44 @@ def test_database_from_the_old_version(tmp_path):
     asyncio.run(go())
 
 
+@scenario
+async def test_busy_recognition_says_so_and_tries_again(phone, world, monkeypatch):
+    answers, asked = [], []
+
+    async def recognize(path):
+        asked.append(path)
+        if not answers:
+            raise music.RecognitionBusy("Shazam refused twice (HTTP 429)")
+        return answers[0]
+    monkeypatch.setattr(music, "recognize", recognize)
+    music._named.clear()
+    phone.tg.files["voice"] = phone.tg.files["vid"] = world.clip
+    voice = Voice(file_id="voice", file_unique_id="busy1", duration=18)
+    await phone.send(voice=voice)
+    assert "busy" in phone.text and phone.labels() == ["🔄 Try again"] and world.downloads == []
+    assert "Song recognition" in world.alerts[0] and "Upload" not in world.alerts[0]
+
+    sent = Message(message_id=phone.n, date=NOW, chat=Chat(id=7, type="private"), from_user=phone.user, voice=voice)
+    busy = phone.last.model_copy(update={"reply_to_message": sent})
+    answers.append("Shakira - Waka Waka")
+    await phone.tap("Try again", busy)
+    assert phone.last.audio and busy.message_id not in phone.tg.messages
+    await phone.send(voice=voice)
+    assert phone.last.audio and len(asked) == 2, "a file that was named before isn't sent to Shazam again"
+    await phone.raw_tap("again", phone.last)
+    assert "too old" in phone.tg.toasts[-1]
+
+    answers.clear()
+    await phone.send("https://tiktok.com/@a/video/77")
+    video = phone.last
+    await phone.tap("Find music", video)
+    assert "busy" in phone.text
+    busy, answers[:] = phone.last.model_copy(update={"reply_to_message": video}), ["A - B"]
+    count = len(world.downloads)
+    await phone.tap("Try again", busy)
+    assert phone.last.audio and len(world.downloads) == count, "the video in Telegram was used"
+
+
 START = """
 import asyncio, sys
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError

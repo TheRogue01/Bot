@@ -83,6 +83,7 @@ TEXTS: dict[str, dict[str, str]] = {
         # music
         "searching": "Qidirilmoqda...",
         "recognizing": "Tinglayapman...",
+        "recognize_busy": "Hozir qo'shiqni taniy olmadim, xizmat band. Bir daqiqadan keyin tugmani bosing.",
         "music_not_found": "Bu yerda qo'shiqni taniy olmadim. Musiqasi aniqroq eshitiladigan qismini yuborib ko'ring.",
         "music_found": "<b>{song}</b>",
         "no_results": "Hech narsa topilmadi. Ijrochi va qo'shiq nomini birga yozib ko'ring.",
@@ -187,6 +188,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "fx_failed": "Не получилось. Попробуйте ещё раз.",
         "searching": "Ищу...",
         "recognizing": "Слушаю...",
+        "recognize_busy": "Сейчас не получилось узнать песню: сервис занят. Нажмите кнопку примерно через минуту.",
         "music_not_found": "Не узнал песню. Попробуйте отправить отрывок, где музыку лучше слышно.",
         "music_found": "<b>{song}</b>",
         "no_results": "Ничего не нашлось. Напишите исполнителя вместе с названием.",
@@ -289,6 +291,7 @@ TEXTS: dict[str, dict[str, str]] = {
         "fx_failed": "That didn't work. Please try again.",
         "searching": "Searching...",
         "recognizing": "Listening...",
+        "recognize_busy": "I can't name songs right now because the service is busy. Tap the button in about a minute.",
         "music_not_found": "I couldn't recognize a song here. Try a part where the music is clearer.",
         "music_found": "<b>{song}</b>",
         "no_results": "Nothing found. Try the artist and the song name together.",

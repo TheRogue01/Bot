@@ -6,8 +6,9 @@ import logging
 import time
 
 import shazamio.api
-from shazamio import Shazam
 from shazamio.schemas.charts import ChartTrack
+
+from .recognize import shazam_client
 
 log = logging.getLogger(__name__)
 
@@ -44,13 +45,10 @@ async def top_songs(place: str) -> list[str]:
         if saved and time.time() - saved[0] < KEEP:
             return saved[1]
         try:
-            shazam = Shazam()
-            try:
+            async with shazam_client() as shazam:
                 chart = await asyncio.wait_for(
                     shazam.top_world_tracks(limit=SIZE) if place == "WW"
                     else shazam.top_country_tracks(place, limit=SIZE), 20)
-            finally:
-                await shazam.close()
             songs = [f"{row.artist} - {row.title}" for row in chart]
         except Exception:  # noqa: BLE001
             log.exception("Chart %s failed", place)

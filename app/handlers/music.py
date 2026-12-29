@@ -14,7 +14,7 @@ from aiogram.utils.chat_action import ChatActionSender
 from .. import charts, db, media, services, songs
 from ..downloader import TooBig, Track, download, platform_of
 from ..i18n import t
-from ..recognize import recognize
+from ..recognize import RecognitionBusy, recognize
 from ..ui import BLUE, GREEN, PAGE, RED, btn, edit_text, keyboard, number_rows, page_row, send_card, song_lines, turn_card
 from .download import _delete, gate, process_link, report_failure
 
@@ -40,24 +40,36 @@ async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: s
 
 # ---------- recognition ----------
 
-async def _find_and_send(message: Message, bot: Bot, user_id: int, lang: str,
-                         find: Callable[[], Awaitable[str | None]], source: str, platform: str) -> None:
-    """Run `find` to name the song, then send the full song as MP3."""
+_named: OrderedDict[str, str] = OrderedDict()  # songs named before, so the same file isn't sent to Shazam again
+
+
+async def _find_and_send(message: Message, bot: Bot, user_id: int, lang: str, find: Callable[[], Awaitable[str | None]],
+                         key: str, platform: str, retry: str) -> None:
+    """Run `find` to name the song, then send the full song. key = the link or file, retry = data of "Try again"."""
     status = await message.reply(t(lang, "recognizing"))
     try:
         async with services.UserJob(user_id) as free:
             if not free:
                 await message.reply(t(lang, "busy"))
                 return
-            song = await find()
+            song = _named.get(key) or await find()
+    except RecognitionBusy as e:
+        log.warning("Couldn't name the song in %s: %s", key, e)
+        await services.alert_admins(bot, f"⚠️ Song recognition isn't working: <code>{html.escape(str(e))}</code>",
+                                    key="recognize")
+        await message.reply(t(lang, "recognize_busy"), reply_markup=keyboard([btn(t(lang, "retry_btn"), retry, BLUE)]))
+        return
     except Exception as e:  # noqa: BLE001
-        await report_failure(message, bot, platform, source, e, lang)
+        await report_failure(message, bot, platform, key, e, lang)
         return
     finally:
         await _delete(status)
     if not song:
         await message.reply(t(lang, "music_not_found"))
         return
+    _named[key] = song
+    while len(_named) > 2000:
+        _named.popitem(last=False)
     await message.reply(t(lang, "music_found", song=html.escape(song)))
     await send_song(message, bot, user_id, lang, song)
 
@@ -71,11 +83,18 @@ async def on_find_button(call: CallbackQuery, bot: Bot, lang: str) -> None:
     if call.message.chat.type == ChatType.PRIVATE and not await gate(call.message, bot, call.from_user.id, lang):
         return
 
+    message = call.message
+    if not message.video and message.reply_to_message:  # "Try again" under our answer to the video
+        await _delete(message)
+        message = message.reply_to_message
+
     async def find() -> str | None:
-        if video := call.message.video:
+        if message.video:
             try:
-                async with media.fetched(bot, video) as path:
+                async with media.fetched(bot, message.video) as path:
                     return await recognize(path)
+            except RecognitionBusy:
+                raise
             except Exception as e:  # noqa: BLE001 - e.g. too big to fetch: ask the site instead
                 log.info("Couldn't use the video in Telegram for %s: %r", url, e)
         result = await download(url, audio=True)
@@ -84,7 +103,7 @@ async def on_find_button(call: CallbackQuery, bot: Bot, lang: str) -> None:
         finally:
             result.cleanup()
 
-    await _find_and_send(call.message, bot, call.from_user.id, lang, find, url, platform_of(url) or "?")
+    await _find_and_send(message, bot, call.from_user.id, lang, find, url, platform_of(url) or "?", call.data)
 
 
 @router.message(F.chat.type == ChatType.PRIVATE, F.video | F.audio | F.voice | F.video_note)
@@ -93,8 +112,24 @@ async def on_media(message: Message, bot: Bot, lang: str) -> None:
     if services.too_fast(user_id):
         await message.reply(t(lang, "slow_down"))
         return
-    if not await gate(message, bot, user_id, lang):
+    if await gate(message, bot, user_id, lang):
+        await _name_file(message, bot, user_id, lang)
+
+
+@router.callback_query(F.data == "again")
+async def on_name_again(call: CallbackQuery, bot: Bot, lang: str) -> None:
+    message = call.message.reply_to_message
+    if not message or not (message.video or message.audio or message.voice or message.video_note):
+        await call.answer(t(lang, "old_message"), show_alert=True)
         return
+    await call.answer()
+    if await gate(call.message, bot, call.from_user.id, lang):
+        await _delete(call.message)
+        await _name_file(message, bot, call.from_user.id, lang)
+
+
+async def _name_file(message: Message, bot: Bot, user_id: int, lang: str) -> None:
+    """Name the song in a file the user sent."""
     file = message.video or message.audio or message.voice or message.video_note
     if (file.file_size or 0) > media.fetch_limit_mb() * 1024 * 1024:
         await message.reply(t(lang, "too_big", mb=media.fetch_limit_mb()))
@@ -104,7 +139,7 @@ async def on_media(message: Message, bot: Bot, lang: str) -> None:
         async with media.fetched(bot, file) as path:
             return await recognize(path)
 
-    await _find_and_send(message, bot, user_id, lang, find, "file sent by a user", "telegram")
+    await _find_and_send(message, bot, user_id, lang, find, file.file_unique_id, "telegram", "again")
 
 
 # ---------- charts ----------
