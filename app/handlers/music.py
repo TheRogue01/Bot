@@ -12,7 +12,7 @@ from aiogram.types import CallbackQuery, FSInputFile, Message
 from aiogram.utils.chat_action import ChatActionSender
 
 from .. import charts, db, media, services, songs
-from ..downloader import TooBig, Track, download, platform_of, search_music
+from ..downloader import TooBig, Track, download, platform_of
 from ..i18n import t
 from ..recognize import recognize
 from ..ui import BLUE, GREEN, PAGE, RED, btn, edit_text, keyboard, number_rows, page_row, send_card, song_lines, turn_card
@@ -25,7 +25,7 @@ router = Router(name="music")
 async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: str) -> None:
     """Find a song by name and send it as MP3."""
     try:
-        tracks = await search_music(song, limit=1)
+        tracks = await songs.search(song, limit=1)
     except Exception as e:  # noqa: BLE001
         await report_failure(message, bot, "youtube", song, e, lang)
         return
@@ -33,7 +33,7 @@ async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: s
         await message.reply(t(lang, "no_results"))
         return
     songs.remember(tracks, name=song)
-    await process_link(message, bot, user_id, f"https://www.youtube.com/watch?v={tracks[0].video_id}", lang, audio=True)
+    await process_link(message, bot, user_id, songs.address(tracks[0].video_id), lang, audio=True)
 
 
 # ---------- recognition ----------
@@ -70,6 +70,12 @@ async def on_find_button(call: CallbackQuery, bot: Bot, lang: str) -> None:
         return
 
     async def find() -> str | None:
+        if video := call.message.video:
+            try:
+                async with media.fetched(bot, video) as path:
+                    return await recognize(path)
+            except Exception as e:  # noqa: BLE001 - e.g. too big to fetch: ask the site instead
+                log.info("Couldn't use the video in Telegram for %s: %r", url, e)
         result = await download(url, audio=True)
         try:
             return await recognize(result.files[0].path)
@@ -271,8 +277,7 @@ async def on_effect(call: CallbackQuery, bot: Bot, lang: str) -> None:
     message, song = call.message, call.message.audio
     if effect == "voice":
         await _convert(call, bot, lang, song, "voice", "record_voice", media.to_voice,
-                       lambda file: message.reply_voice(file, duration=song.duration,
-                                                        request_timeout=services.UPLOAD_TIMEOUT))
+                       lambda file: message.reply_voice(file, duration=song.duration))
         return
     label = t(lang, FX_LABELS[effect]).split(" ", 1)[1]
     me = await bot.me()
@@ -281,7 +286,7 @@ async def on_effect(call: CallbackQuery, bot: Bot, lang: str) -> None:
         return await message.reply_audio(
             file, title=f"{song.title or 'MP3'} ({label})", performer=song.performer,
             duration=round((song.duration or 0) / media.SPEED.get(effect, 1)), caption=t(lang, "caption", bot=me.username),
-            reply_markup=services.song_keyboard(lang), request_timeout=services.UPLOAD_TIMEOUT)
+            reply_markup=services.song_keyboard(lang))
 
     await _convert(call, bot, lang, song, f"fx-{effect}", "upload_voice",
                    lambda path: media.add_effect(path, effect), send)
@@ -292,8 +297,7 @@ async def on_round(call: CallbackQuery, bot: Bot, lang: str) -> None:
     message, video = call.message, call.message.video
     await _convert(call, bot, lang, video, "round", "record_video_note", media.to_round,
                    lambda file: message.reply_video_note(
-                       file, duration=min(video.duration or 0, media.ROUND_SECONDS), length=media.ROUND_SIZE,
-                       request_timeout=services.UPLOAD_TIMEOUT))
+                       file, duration=min(video.duration or 0, media.ROUND_SECONDS), length=media.ROUND_SIZE))
 
 
 # ---------- search: any other text in a private chat ----------
@@ -324,7 +328,7 @@ async def on_search(message: Message, bot: Bot, lang: str) -> None:
         return
     status = await message.reply(t(lang, "searching"))
     try:
-        tracks = await search_music(query, limit=SEARCH_SIZE)
+        tracks = await songs.search(query, limit=SEARCH_SIZE)
     except Exception as e:  # noqa: BLE001
         await _delete(status)
         await report_failure(message, bot, "youtube", query, e, lang)
@@ -332,7 +336,6 @@ async def on_search(message: Message, bot: Bot, lang: str) -> None:
     if not tracks:
         await status.edit_text(t(lang, "no_results"))
         return
-    songs.remember(tracks)
     _next_search += 1
     _searches[_next_search] = (query, tracks)
     while len(_searches) > 1000:
@@ -353,7 +356,7 @@ async def on_search_page(call: CallbackQuery, lang: str) -> None:
 
 @router.callback_query(F.data.startswith("m:"))
 async def on_track(call: CallbackQuery, bot: Bot, lang: str) -> None:
-    url = f"https://www.youtube.com/watch?v={call.data[2:]}"
+    url = songs.address(call.data[2:])
     await call.answer()
     if await gate(call.message, bot, call.from_user.id, lang, url, audio=True):
         await process_link(call.message, bot, call.from_user.id, url, lang, audio=True)

@@ -6,7 +6,7 @@ from collections import OrderedDict
 
 import yt_dlp
 
-from .downloader import DownloadFailed, Result, TooBig, Track, download
+from .downloader import DownloadFailed, Result, TooBig, Track, download, search_music
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +64,27 @@ def pick(title: str, duration: int, found: list[dict]) -> list[str]:
 def _search(query: str) -> list[dict]:
     with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "extract_flat": True}) as ydl:
         return [e for e in ydl.extract_info(f"scsearch20:{query}", download=False).get("entries") or [] if e]
+
+
+def address(track_id: str) -> str:
+    """The page of a song picked from a list. SoundCloud ids start with ~, which YouTube ids never contain."""
+    if track_id.startswith("~"):
+        return f"https://api.soundcloud.com/tracks/{track_id[1:]}"
+    return f"https://www.youtube.com/watch?v={track_id}"
+
+
+async def search(query: str, limit: int) -> list[Track]:
+    """Songs from YouTube, or from SoundCloud when YouTube's search doesn't work."""
+    for attempt in range(2):
+        try:
+            tracks = await search_music(query, limit=limit)
+            remember(tracks)
+            return tracks
+        except Exception as e:  # noqa: BLE001
+            log.warning("YouTube search failed (attempt %d) for %s: %s", attempt + 1, query, e)
+    found = await asyncio.to_thread(_search, query)
+    return [Track(f"~{e['id']}", e.get("title") or "?", e.get("uploader") or "", int(e["duration"]))
+            for e in found if e.get("id") and (e.get("duration") or 0) > _PREVIEW_SECONDS][:limit]
 
 
 async def from_soundcloud(title: str, duration: int, progress=None) -> Result | None:

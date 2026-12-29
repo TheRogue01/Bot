@@ -5,7 +5,6 @@ import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
-from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.types import BotCommand, BotCommandScopeChat, ErrorEvent, Update
@@ -15,6 +14,7 @@ from .config import config
 from .handlers import setup_routers
 from .i18n import pick_lang, t
 from .middlewares import OldMessageMiddleware, UserMiddleware
+from .net import Session
 from .services import alert_admins
 
 log = logging.getLogger("bot")
@@ -47,9 +47,9 @@ async def set_commands(bot: Bot) -> None:
 
 
 def make_bot() -> Bot:
-    session = None
+    session = Session()
     if config.bot_api_url:
-        session = AiohttpSession(api=TelegramAPIServer.from_base(config.bot_api_url, is_local=True))
+        session = Session(api=TelegramAPIServer.from_base(config.bot_api_url, is_local=True))
     return Bot(config.bot_token, session=session, default=DefaultBotProperties(
         parse_mode=ParseMode.HTML,
         link_preview_is_disabled=True,

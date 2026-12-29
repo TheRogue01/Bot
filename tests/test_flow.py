@@ -154,7 +154,7 @@ def test_flow(monkeypatch):
             return [downloader.Track("SONG", "Waka", "Shakira", 200)]
         monkeypatch.setattr(music, "download", fake_download)
         monkeypatch.setattr(music, "recognize", fake_recognize)
-        monkeypatch.setattr(music, "search_music", fake_search)
+        monkeypatch.setattr(music.songs, "search_music", fake_search)
         session.calls.clear()
         lid = await db.link_id("https://tiktok.com/@a/video/1")
         await dp.feed_update(bot, button(f"f:{lid}", 8))
