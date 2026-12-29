@@ -11,6 +11,7 @@ log = logging.getLogger(__name__)
 SAMPLE_SECONDS = 12
 # Where to listen, as a share of the duration. Intros and speech often hide the song, so try a few places.
 POSITIONS = (0.4, 0.15, 0.7)
+ANSWER_TIMEOUT = 20
 
 
 async def _run(*args: str) -> tuple[int, bytes]:
@@ -46,6 +47,7 @@ def _song_name(answer: dict) -> str | None:
 
 async def recognize(path: str) -> str | None:
     """Return "Artist - Title" for the song in an audio or video file, or None if there is no match."""
+    error: Exception | None = None
     fd, sample = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
@@ -56,8 +58,16 @@ async def recognize(path: str) -> str | None:
                 if code != 0:
                     log.info("No readable audio in %s", path)
                     return None
-                if song := _song_name(await shazam.recognize(sample)):
+                try:
+                    answer = await asyncio.wait_for(shazam.recognize(sample), ANSWER_TIMEOUT)
+                except Exception as e:  # noqa: BLE001 - one bad answer shouldn't stop the other places
+                    log.info("Shazam didn't answer: %r", e)
+                    error = e
+                    continue
+                if song := _song_name(answer):
                     return song
+        if error:
+            raise error  # "no song here" would be wrong if Shazam never answered
         return None
     finally:
         os.unlink(sample)

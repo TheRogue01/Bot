@@ -178,3 +178,93 @@ def test_soundcloud_is_always_audio(monkeypatch, tmp_path):
     with pytest.raises(downloader.DownloadFailed):
         downloader._download_sync("https://soundcloud.com/a/b", audio=False)
     assert used == ["audio"]
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(downloader.time, "sleep", lambda s: None)
+    monkeypatch.setattr(downloader, "_recent", downloader._RecentVideos())
+
+
+def failing_youtube(monkeypatch, tmp_path, error, works_from=99):
+    """YouTube that refuses until attempt number `works_from`. Returns the players it was asked with."""
+    monkeypatch.setattr(downloader, "config", type("C", (), {
+        "download_dir": str(tmp_path / "dl"), "max_file_mb": 50, "cookies_file": ""})())
+    asked = []
+
+    def extract(self, url, **kw):
+        asked.append((self.params.get("extractor_args") or {}).get("youtube", {}).get("player_client"))
+        if len(asked) < works_from:
+            raise yt_dlp.utils.DownloadError(error)
+        return youtube_info(video("22", 1280, 720, 20 * MB))
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "extract_info", extract)
+    return asked
+
+
+@pytest.mark.parametrize("error", ["Sign in to confirm you’re not a bot", "HTTP Error 403: Forbidden",
+                                   "Video unavailable. This content isn't available, try again later",
+                                   "The read operation timed out"])
+def test_refused_youtube_is_asked_with_other_players(monkeypatch, tmp_path, no_waiting, error):
+    asked = failing_youtube(monkeypatch, tmp_path, error, works_from=3)
+    assert [q.height for q in downloader._qualities_sync("https://youtu.be/abcdefghijk").videos] == [720]
+    assert asked == [None, ["tv_downgraded"], ["visionos", "web_safari"]]
+
+
+@pytest.mark.parametrize("error", ["Private video. Sign in if you've been granted access",
+                                   "Sign in to confirm your age", "Video unavailable. Removed by the uploader"])
+def test_lost_causes_are_not_retried(monkeypatch, tmp_path, no_waiting, error):
+    asked = failing_youtube(monkeypatch, tmp_path, error)
+    with pytest.raises(downloader.DownloadFailed):
+        downloader._download_sync("https://youtu.be/abcdefghijk", audio=False)
+    assert len(asked) == 1
+
+
+def test_download_reuses_the_quality_answer_once(monkeypatch, tmp_path, no_waiting):
+    asked = failing_youtube(monkeypatch, tmp_path, "", works_from=1)
+    raw = {**youtube_info(video("22", 1280, 720, MB)), "id": "abcdefghijk"}
+    downloader._recent.put(raw)
+    processed = []
+
+    def process(self, info, download=True, **kw):
+        processed.append(info["id"])
+        if len(processed) == 1:
+            raise yt_dlp.utils.DownloadError("HTTP Error 403: Forbidden")
+        path = self.params["outtmpl"]["default"].replace("%(playlist_index|0)s_%(id)s.%(ext)s", "0_ID.mp4")
+        open(path, "wb").write(b"x")
+        return info
+    monkeypatch.setattr(yt_dlp.YoutubeDL, "process_ie_result", process)
+    result = downloader._download_sync("https://www.youtube.com/watch?v=abcdefghijk", audio=False, quality=720)
+    # The saved answer was tried first. After it failed, YouTube was asked afresh with another player.
+    assert processed == ["abcdefghijk", "ID"] and asked == [["tv_downgraded"]]
+    assert result.files[0].kind == "video"
+
+
+def test_live_streams_are_refused(monkeypatch, tmp_path, no_waiting):
+    failing_youtube(monkeypatch, tmp_path, "", works_from=1)
+    fake_extract(monkeypatch, {"id": "abcdefghijk", "live_status": "is_live"})
+    with pytest.raises(downloader.DownloadFailed, match="live stream"):
+        downloader._download_sync("https://youtu.be/abcdefghijk", audio=False)
+
+
+def test_recognize_survives_one_bad_answer(monkeypatch, tmp_path):
+    path = str(tmp_path / "a.mp3")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=60", path], check=True)
+    answers = [OSError("down"), {"track": {"title": "T", "subtitle": "A"}}]
+
+    class FakeShazam:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def recognize(self, sample):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+    monkeypatch.setattr(recognize, "Shazam", FakeShazam)
+    assert asyncio.run(recognize.recognize(path)) == "A - T"
+    answers[:] = [OSError("down")] * 3
+    with pytest.raises(OSError):
+        asyncio.run(recognize.recognize(path))

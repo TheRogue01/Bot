@@ -1,17 +1,24 @@
 """yt-dlp wrapper: platform detection, video/audio/photo download, quality list, music search."""
 import asyncio
 import copy
+import logging
 import os
 import re
 import shutil
 import tempfile
+import threading
+import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TypeVar
 from urllib.parse import urlparse
 
 import yt_dlp
 
 from .config import config
+
+log = logging.getLogger(__name__)
 
 URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
@@ -47,6 +54,7 @@ ID_PARAMS = {
 }
 
 ProgressCallback = Callable[[float], None]
+T = TypeVar("T")
 
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
@@ -54,6 +62,18 @@ AUDIO_EXT = {".mp3", ".m4a", ".ogg", ".opus"}
 
 QUALITIES = (360, 720, 1080)
 MP3_KBPS = 192
+
+# YouTube answers each kind of "player" differently, and often refuses one while accepting another.
+# None is yt-dlp's own choice. Each retry moves on to the next entry.
+YOUTUBE_PLAYERS: tuple[list[str] | None, ...] = (None, ["tv_downgraded"], ["visionos", "web_safari"])
+RETRY_WAITS = (2, 5)  # seconds before the second and third attempt
+
+# Problems that often go away on a second attempt. A private or deleted post is not one of them.
+_NETWORK = re.compile(r"timed? ?out|connection|reset by peer|IncompleteRead|bytes read|HTTP Error 5\d\d|resolve"
+                      r"|Temporary failure|EOF|SSL", re.I)
+_REFUSED = re.compile(r"HTTP Error 4(?:03|29)|not a bot|try again later|page needs to be reloaded|rate.?limit"
+                      r"|no video formats|format is not available|Unable to extract|status code|no media files", re.I)
+_HOPELESS = re.compile(r"HTTP Error 404|unsupported url|DRM|live stream", re.I)
 
 
 class TooBig(Exception):
@@ -105,6 +125,35 @@ class Track:
     duration: int
 
 
+class _RecentVideos:
+    """YouTube's answer to the quality list, reused for the download so YouTube is asked only once."""
+
+    KEEP_SECONDS = 1800  # the file addresses inside work for a few hours
+    SIZE = 50
+
+    def __init__(self) -> None:
+        self._items: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def put(self, raw: dict) -> None:
+        with self._lock:
+            self._items[raw["id"]] = (time.monotonic(), raw)
+            self._items.move_to_end(raw["id"])
+            while len(self._items) > self.SIZE:
+                self._items.popitem(last=False)
+
+    def get(self, url: str) -> dict | None:
+        with self._lock:
+            saved, raw = self._items.get(youtube_id(url) or "", (0.0, None))
+            return copy.deepcopy(raw) if raw and time.monotonic() - saved < self.KEEP_SECONDS else None
+
+    def drop(self, url: str) -> None:
+        with self._lock:
+            self._items.pop(youtube_id(url) or "", None)
+
+
+_recent = _RecentVideos()
+
 _semaphore: asyncio.Semaphore | None = None
 
 
@@ -131,6 +180,11 @@ def platform_of(url: str) -> str | None:
         if any(host == d or host.endswith("." + d) for d in domains):
             return name
     return None
+
+
+def youtube_id(url: str) -> str | None:
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/live/|/embed/)([\w-]{11})", url)
+    return m.group(1) if m else None
 
 
 def normalize(url: str) -> str:
@@ -188,7 +242,8 @@ def _base_opts(workdir: str, platform: str | None) -> dict:
         "outtmpl": os.path.join(workdir, "%(playlist_index|0)s_%(id)s.%(ext)s"),
         "max_filesize": config.max_file_mb * 1024 * 1024,
         "socket_timeout": 30,
-        "retries": 3,
+        "retries": 5,
+        "fragment_retries": 5,
         "concurrent_fragment_downloads": 4,
         "writethumbnail": False,
     }
@@ -197,6 +252,7 @@ def _base_opts(workdir: str, platform: str | None) -> dict:
         opts["playlistend"] = 1
     else:
         opts["playlistend"] = 10  # Instagram/X carousels
+        opts["match_filter"] = yt_dlp.utils.match_filter_func("!is_live")  # a live stream would never end
     if config.cookies_file and os.path.exists(config.cookies_file):
         opts["cookiefile"] = config.cookies_file
     return opts
@@ -312,8 +368,64 @@ def _download_instagram(url: str, workdir: str, opts: dict, progress: _Progress 
         return {**shared, "entries": done}
 
 
+def _with_player(opts: dict, attempt: int) -> dict:
+    player = YOUTUBE_PLAYERS[attempt % len(YOUTUBE_PLAYERS)]
+    return {**opts, "extractor_args": {"youtube": {"player_client": player}}} if player else opts
+
+
+def _youtube_info(url: str, opts: dict) -> dict:
+    """Ask YouTube about a video, without choosing a format yet."""
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        raw = ydl.extract_info(url, download=False, process=False)
+    if raw is None:
+        raise DownloadFailed("no info")
+    if raw.get("live_status") in ("is_live", "is_upcoming"):
+        raise DownloadFailed("this is a live stream")
+    return raw
+
+
+def _download_youtube(url: str, opts: dict, attempt: int) -> dict:
+    opts = _with_player(opts, attempt)
+    raw = _recent.get(url) if attempt == 0 else None
+    if raw is None:
+        raw = _youtube_info(url, opts)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        return ydl.process_ie_result(raw, download=True)
+
+
+def _worth_retrying(error: Exception) -> bool:
+    text = str(error)
+    return not _HOPELESS.search(text) and bool(_NETWORK.search(text) or _REFUSED.search(text))
+
+
+def _retrying(platform: str | None, what: str, action: Callable[[int], T]) -> T:
+    """Run action(attempt) again after short pauses while the error looks temporary."""
+    attempts = len(YOUTUBE_PLAYERS) if platform == "youtube" else 2
+    for attempt in range(attempts):
+        try:
+            return action(attempt)
+        except DownloadFailed as e:
+            if attempt + 1 == attempts or not _worth_retrying(e):
+                raise
+            log.info("%s: attempt %d of %d failed, trying again: %s", what, attempt + 1, attempts, e)
+            time.sleep(RETRY_WAITS[attempt])
+    raise AssertionError("unreachable")
+
+
 def _download_sync(url: str, audio: bool, quality: int | None = None,
                    progress: ProgressCallback | None = None) -> Result:
+    def once(attempt: int) -> Result:
+        try:
+            return _download_once(url, audio, quality, progress, attempt)
+        except DownloadFailed:
+            _recent.drop(url)
+            raise
+
+    return _retrying(platform_of(url), url, once)
+
+
+def _download_once(url: str, audio: bool, quality: int | None, progress: ProgressCallback | None,
+                   attempt: int) -> Result:
     platform = platform_of(url)
     audio = audio or platform in AUDIO_ONLY
     if platform == "ok":
@@ -327,6 +439,8 @@ def _download_sync(url: str, audio: bool, quality: int | None = None,
     try:
         if platform == "instagram" and not audio:
             info = _download_instagram(url, workdir, opts, tracker)
+        elif platform == "youtube":
+            info = _download_youtube(url, opts, attempt)
         else:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -403,17 +517,24 @@ def _pick_qualities(raw: dict) -> QualityList:
     return QualityList(raw.get("title") or "", list(videos.values()), mp3_size)
 
 
-def _qualities_sync(url: str) -> QualityList:
+def _qualities_once(url: str, attempt: int) -> QualityList:
     try:
-        with yt_dlp.YoutubeDL(_video_opts("", "youtube")) as ydl:
-            raw = ydl.extract_info(url, download=False, process=False)
-        if raw is None or raw.get("_type", "video") != "video":
+        raw = _youtube_info(url, _with_player(_video_opts("", "youtube"), attempt))
+        if raw.get("_type", "video") != "video":
             raise DownloadFailed("not a single video")
-        return _pick_qualities(raw)
+        options = _pick_qualities(raw)
+        if not options.videos and attempt == 0 and not raw.get("formats"):
+            raise DownloadFailed("no video formats")
+        _recent.put(raw)
+        return options
     except DownloadFailed:
         raise
     except Exception as e:  # noqa: BLE001
         raise DownloadFailed(str(e) or repr(e)) from e
+
+
+def _qualities_sync(url: str) -> QualityList:
+    return _retrying("youtube", url, lambda attempt: _qualities_once(url, attempt))
 
 
 async def list_qualities(url: str) -> QualityList:
