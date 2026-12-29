@@ -15,7 +15,7 @@ from aiogram.types import (
 
 from . import db
 from .config import config
-from .downloader import Result
+from .downloader import QualityList, Result
 from .i18n import t
 
 log = logging.getLogger(__name__)
@@ -112,8 +112,24 @@ UPLOAD_TIMEOUT = 900
 
 def audio_keyboard(link_id: int, lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=t(lang, "audio_btn"), callback_data=f"a:{link_id}")]]
+        inline_keyboard=[[
+            InlineKeyboardButton(text=t(lang, "audio_btn"), callback_data=f"a:{link_id}"),
+            InlineKeyboardButton(text=t(lang, "music_btn"), callback_data=f"f:{link_id}"),
+        ]]
     )
+
+
+def _size_label(size: int | None) -> str:
+    return f" · {max(1, round(size / 1024 / 1024))} MB" if size else ""
+
+
+def quality_keyboard(link_id: int, options: QualityList) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"📹 {q.height}p{_size_label(q.size)}", callback_data=f"q:{link_id}:{q.height}")]
+        for q in options.videos
+    ]
+    rows.append([InlineKeyboardButton(text=f"🎵 MP3{_size_label(options.mp3_size)}", callback_data=f"a:{link_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def send_cached(message: Message, row, caption: str, markup=None) -> Message:
@@ -121,7 +137,7 @@ async def send_cached(message: Message, row, caption: str, markup=None) -> Messa
     if kind == "video":
         return await message.reply_video(row["file_id"], caption=caption, reply_markup=markup)
     if kind == "photo":
-        return await message.reply_photo(row["file_id"], caption=caption, reply_markup=markup)
+        return await message.reply_photo(row["file_id"], caption=caption)
     if kind == "document":
         return await message.reply_document(row["file_id"], caption=caption, reply_markup=markup)
     return await message.reply_audio(row["file_id"], caption=caption, reply_markup=markup)
@@ -139,7 +155,7 @@ async def send_result(message: Message, result: Result, caption: str, markup=Non
                 width=f.width, height=f.height, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,
             )
         if f.kind == "photo":
-            return await message.reply_photo(src, caption=caption, reply_markup=markup, request_timeout=UPLOAD_TIMEOUT)
+            return await message.reply_photo(src, caption=caption, request_timeout=UPLOAD_TIMEOUT)
         return await message.reply_audio(
             src, caption=caption, reply_markup=markup, title=result.title or None,
             performer=result.performer, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,

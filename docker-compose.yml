@@ -6,6 +6,7 @@ services:
     environment:
       TELEGRAM_API_ID: ${TELEGRAM_API_ID}
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+      TELEGRAM_LOCAL: "1" # without this the limit stays at 50 MB
     volumes:
       - bot-api-data:/var/lib/telegram-bot-api
 
@@ -17,6 +18,8 @@ services:
       BOT_API_URL: http://telegram-bot-api:8081
     volumes:
       - ./data:/data
+      # Files users send are read from (and then deleted from) the API server's folder.
+      - bot-api-data:/var/lib/telegram-bot-api
     depends_on:
       - telegram-bot-api
 

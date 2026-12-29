@@ -7,8 +7,10 @@ Texts are in Uzbek, Russian and English.
 ## What it does
 
 **For users**
-- Paste a link to get the video (or a photo album for Instagram/X carousels).
+- Paste a link to get the video, or the photos of an Instagram post in their original order.
+- YouTube links show quality buttons (360p, 720p, 1080p, MP3) with file sizes.
 - Tap **🎵 MP3** under any video to get the audio only.
+- Tap **🔎 Find music** under a video, or send a video, audio or voice message, to get the full song in it.
 - Type a song name, then pick a track from the list to get the MP3.
 - Add the bot to a group, and shared links turn into playable videos. Errors stay silent there.
 - In any chat, type `@yourbot <link>` (inline mode).
@@ -90,10 +92,11 @@ app/
   main.py          start-up, error alerts, bot commands
   config.py        settings from .env
   db.py            SQLite: users, channels, cache, stats
-  downloader.py    yt-dlp wrapper and music search
+  downloader.py    yt-dlp wrapper, quality list and music search
+  recognize.py     Shazam-style song recognition
   services.py      subscription check, sending, alerts, rate limits
   i18n.py          uz / ru / en texts
   middlewares.py   user registration, language, bans
-  handlers/        start, download, inline, admin
+  handlers/        start, download, music, inline, admin
 tests/             run with: pip install pytest && pytest
 ```

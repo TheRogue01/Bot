@@ -10,4 +10,4 @@ COPY app ./app
 
 ENV PYTHONUNBUFFERED=1 DB_PATH=/data/bot.db DOWNLOAD_DIR=/tmp/downloads
 # Sites change often, so yt-dlp is updated every time the container starts.
-CMD ["sh", "-c", "pip install --no-cache-dir -q -U yt-dlp && python -m app.main"]
+CMD ["sh", "-c", "pip install --no-cache-dir -q -U 'yt-dlp[default,curl-cffi,deno]' && python -m app.main"]

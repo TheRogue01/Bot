@@ -14,6 +14,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "<b>Qanday foydalanish:</b>\n"
             "• Video havolasini yuboring, video keladi\n"
             "• Video ostidagi «🎵 MP3» tugmasi faqat audioni yuboradi\n"
+            "• «🔎 Musiqani topish» tugmasi videodagi qo'shiqni topadi\n"
+            "• Video, audio yoki ovozli xabar yuboring, undagi qo'shiqni topaman\n"
             "• Qo'shiq nomini yozing, ro'yxatdan tanlang\n"
             "• Guruhga qo'shing: havolalar avtomatik videoga aylanadi\n"
             "• Istalgan chatda: <code>@{bot} havola</code>\n\n"
@@ -30,6 +32,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "sub_still": "❗ Siz hali barcha kanallarga obuna bo'lmagansiz.",
         "join": "➕ {title}",
         "audio_btn": "🎵 MP3",
+        "music_btn": "🔎 Musiqani topish",
+        "checking": "⏳ Sifatlar tekshirilmoqda...",
+        "choose_quality": "Sifatni tanlang:",
+        "recognizing": "🎧 Musiqa aniqlanmoqda...",
+        "music_not_found": "😔 Bu yerda qo'shiq topilmadi.",
+        "music_found": "🎵 Topildi: <b>{song}</b>",
         "no_results": "😔 Hech narsa topilmadi.",
         "results": "🎵 <b>{query}</b> bo'yicha natijalar:",
         "lang_choose": "Tilni tanlang:",
@@ -53,6 +61,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "<b>Как пользоваться:</b>\n"
             "• Отправьте ссылку на видео и получите видео\n"
             "• Кнопка «🎵 MP3» под видео пришлёт только звук\n"
+            "• Кнопка «🔎 Найти музыку» найдёт песню из видео\n"
+            "• Отправьте видео, аудио или голосовое, и я найду песню\n"
             "• Напишите название песни и выберите из списка\n"
             "• Добавьте в группу: ссылки сами превратятся в видео\n"
             "• В любом чате: <code>@{bot} ссылка</code>\n\n"
@@ -69,6 +79,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "sub_still": "❗ Вы ещё не подписались на все каналы.",
         "join": "➕ {title}",
         "audio_btn": "🎵 MP3",
+        "music_btn": "🔎 Найти музыку",
+        "checking": "⏳ Проверяю качество...",
+        "choose_quality": "Выберите качество:",
+        "recognizing": "🎧 Определяю музыку...",
+        "music_not_found": "😔 Не удалось найти здесь песню.",
+        "music_found": "🎵 Нашёл: <b>{song}</b>",
         "no_results": "😔 Ничего не найдено.",
         "results": "🎵 Результаты по запросу <b>{query}</b>:",
         "lang_choose": "Выберите язык:",
@@ -92,6 +108,8 @@ TEXTS: dict[str, dict[str, str]] = {
             "<b>How to use:</b>\n"
             "• Send a video link to get the video\n"
             "• The «🎵 MP3» button under a video sends the audio only\n"
+            "• The «🔎 Find music» button finds the song in a video\n"
+            "• Send a video, audio or voice message and I'll find its song\n"
             "• Type a song name and pick from the list\n"
             "• Add me to a group: shared links turn into videos\n"
             "• In any chat: <code>@{bot} link</code>\n\n"
@@ -108,6 +126,12 @@ TEXTS: dict[str, dict[str, str]] = {
         "sub_still": "❗ You haven't joined all the channels yet.",
         "join": "➕ {title}",
         "audio_btn": "🎵 MP3",
+        "music_btn": "🔎 Find music",
+        "checking": "⏳ Checking qualities...",
+        "choose_quality": "Choose a quality:",
+        "recognizing": "🎧 Recognizing the music...",
+        "music_not_found": "😔 Couldn't find a song in this.",
+        "music_found": "🎵 Found: <b>{song}</b>",
         "no_results": "😔 Nothing found.",
         "results": "🎵 Results for <b>{query}</b>:",
         "lang_choose": "Choose a language:",
