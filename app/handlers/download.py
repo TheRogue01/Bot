@@ -45,6 +45,11 @@ async def gate(message: Message, bot: Bot, user_id: int, lang: str, url: str | N
 
 # Problems with the post itself: nothing to fix on our side, so admins aren't alerted. The first match wins.
 POST_PROBLEMS = (
+    # YouTube says "Video unavailable ... try again later" when it limits us: the video itself is fine.
+    (None, re.compile(r"try again later", re.I)),
+    ("err_live", re.compile(r"live stream|live event will begin|premieres in", re.I)),
+    ("err_restricted", re.compile(r"isn.t available to everyone|certain audiences|available in your country"
+                                  r"|geo.?restrict|from your location|blocked it (in|on)", re.I)),
     ("err_age", re.compile(r"confirm your age|age.restricted|inappropriate for some users", re.I)),
     ("err_private", re.compile(r"\bprivate (video|account|post|profile|user)|video is private|account is private"
                                r"|members.only|only available to followers", re.I)),
