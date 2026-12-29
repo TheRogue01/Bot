@@ -7,6 +7,7 @@ WORKDIR /bot
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
+COPY assets ./assets
 
 ENV PYTHONUNBUFFERED=1 DB_PATH=/data/bot.db DOWNLOAD_DIR=/tmp/downloads
 # Sites change often, so yt-dlp is updated every time the container starts.

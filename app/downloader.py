@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -23,7 +24,29 @@ PLATFORMS = {
     "facebook": ("facebook.com", "fb.watch", "fb.com"),
     "snapchat": ("snapchat.com",),
     "likee": ("likee.video", "l.likee.video"),
+    "vk": ("vk.com", "vk.ru", "vkvideo.ru"),
+    "reddit": ("reddit.com", "redd.it"),
+    "vimeo": ("vimeo.com",),
+    "dailymotion": ("dailymotion.com", "dai.ly"),
+    "soundcloud": ("soundcloud.com",),
+    "rutube": ("rutube.ru",),
+    "ok": ("ok.ru",),
+    "twitch": ("twitch.tv",),  # clips only, see platform_of
 }
+
+# These have no video, so download() always returns audio.
+AUDIO_ONLY = {"soundcloud"}
+
+# Query parameters that say which post it is. Everything else is tracking and gets dropped.
+ID_PARAMS = {
+    "youtube": ("v",),
+    "facebook": ("v", "story_fbid", "fbid", "id"),
+    "vk": ("z",),
+    "vimeo": ("h",),
+    "rutube": ("p",),
+}
+
+ProgressCallback = Callable[[float], None]
 
 VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".m4v"}
 PHOTO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
@@ -100,7 +123,10 @@ def find_url(text: str | None) -> str | None:
 
 
 def platform_of(url: str) -> str | None:
-    host = (urlparse(url).hostname or "").lower()
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host.endswith("twitch.tv") and host != "clips.twitch.tv" and "/clip/" not in parsed.path:
+        return None  # streams and recordings can last for hours
     for name, domains in PLATFORMS.items():
         if any(host == d or host.endswith("." + d) for d in domains):
             return name
@@ -111,13 +137,47 @@ def normalize(url: str) -> str:
     """Strip tracking params so the same post hits the cache."""
     p = urlparse(url)
     host = (p.hostname or "").lower().removeprefix("www.").removeprefix("m.")
-    query = p.query
-    if platform_of(url) == "youtube":
-        keep = [kv for kv in query.split("&") if kv.startswith("v=")]
-        query = "&".join(keep)
-    else:
-        query = ""
+    keep = ID_PARAMS.get(platform_of(url), ())
+    query = "&".join(kv for kv in p.query.split("&") if kv.split("=", 1)[0] in keep)
     return f"https://{host}{p.path.rstrip('/')}" + (f"?{query}" if query else "")
+
+
+class _Progress:
+    """Turns yt-dlp's per-file progress into one number from 0 to 1 that never goes down."""
+
+    def __init__(self, callback: ProgressCallback):
+        self.callback = callback
+        self.last = -1.0
+        self.item, self.items = 1, 1  # position in an Instagram album
+
+    def report(self, value: float) -> None:
+        value = min(max(value, 0.0), 1.0)
+        if value > self.last:
+            self.last = value
+            self.callback(value)
+
+    def item_done(self) -> None:
+        self.report(self.item / self.items)
+
+    def hook(self, d: dict) -> None:
+        if d.get("status") == "finished":
+            part = 1.0
+        elif total := d.get("total_bytes") or d.get("total_bytes_estimate"):
+            part = (d.get("downloaded_bytes") or 0) / total
+        elif d.get("fragment_count"):
+            part = (d.get("fragment_index") or 0) / d["fragment_count"]
+        else:
+            return
+        info = d.get("info_dict") or {}
+        # Video and sound often come as two files; the sound is the small one at the end.
+        if info.get("vcodec") not in (None, "none") and info.get("acodec") == "none":
+            part *= 0.9
+        elif self.last > 0 and info.get("vcodec") == "none":
+            part = 0.9 + part * 0.1
+        item, items = self.item, self.items
+        if items == 1 and info.get("n_entries") and info.get("playlist_index"):
+            item, items = info["playlist_index"], info["n_entries"]
+        self.report((item - 1 + part) / items)
 
 
 def _base_opts(workdir: str, platform: str | None) -> dict:
@@ -217,7 +277,7 @@ def _best_photo(entry: dict) -> str | None:
     return entry.get("thumbnail")
 
 
-def _download_instagram(url: str, workdir: str, opts: dict) -> dict:
+def _download_instagram(url: str, workdir: str, opts: dict, progress: _Progress | None = None) -> dict:
     """Download a post that may contain photos, which yt-dlp alone treats as an error."""
     opts = {**opts, "ignore_no_formats_error": True}
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -232,6 +292,8 @@ def _download_instagram(url: str, workdir: str, opts: dict) -> dict:
                   if post.get(k)}
         done = []
         for index, item in enumerate(entries, start=1):
+            if progress:
+                progress.item, progress.items = index, len(entries)
             entry = {**shared, **{k: v for k, v in item.items() if v is not None}}
             if entry.get("formats") or entry.get("url"):
                 ydl.params["outtmpl"]["default"] = os.path.join(workdir, f"{index}_%(id)s.%(ext)s")
@@ -244,18 +306,27 @@ def _download_instagram(url: str, workdir: str, opts: dict) -> dict:
             path = os.path.join(workdir, f"{index}_{entry['id']}{ext if ext in PHOTO_EXT else '.jpg'}")
             with ydl.urlopen(photo) as response, open(path, "wb") as f:
                 shutil.copyfileobj(response, f)
+            if progress:
+                progress.item_done()
             done.append(entry)
         return {**shared, "entries": done}
 
 
-def _download_sync(url: str, audio: bool, quality: int | None = None) -> Result:
+def _download_sync(url: str, audio: bool, quality: int | None = None,
+                   progress: ProgressCallback | None = None) -> Result:
     platform = platform_of(url)
+    audio = audio or platform in AUDIO_ONLY
+    if platform == "ok":
+        url = url.replace("://m.ok.ru/", "://ok.ru/", 1)  # yt-dlp only knows the desktop address
     os.makedirs(config.download_dir, exist_ok=True)
     workdir = tempfile.mkdtemp(dir=config.download_dir)
     opts = _audio_opts(workdir, platform) if audio else _video_opts(workdir, platform, quality)
+    tracker = _Progress(progress) if progress else None
+    if tracker:
+        opts["progress_hooks"] = [tracker.hook]
     try:
         if platform == "instagram" and not audio:
-            info = _download_instagram(url, workdir, opts)
+            info = _download_instagram(url, workdir, opts, tracker)
         else:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=True)
@@ -287,9 +358,11 @@ def _download_sync(url: str, audio: bool, quality: int | None = None) -> Result:
         raise DownloadFailed(repr(e)) from e
 
 
-async def download(url: str, audio: bool = False, quality: int | None = None) -> Result:
+async def download(url: str, audio: bool = False, quality: int | None = None,
+                   progress: ProgressCallback | None = None) -> Result:
+    """`progress` gets numbers from 0 to 1 while downloading. It is called from a worker thread."""
     async with _sem():
-        return await asyncio.to_thread(_download_sync, url, audio, quality)
+        return await asyncio.to_thread(_download_sync, url, audio, quality, progress)
 
 
 def _selected_size(info: dict) -> int | None:

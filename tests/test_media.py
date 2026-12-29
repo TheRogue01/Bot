@@ -130,3 +130,44 @@ def test_recognize_without_audio(tmp_path):
     path = tmp_path / "x.bin"
     path.write_bytes(b"not media")
     assert asyncio.run(recognize.recognize(str(path))) is None
+
+
+def test_new_sites_and_link_ids():
+    of, norm = downloader.platform_of, downloader.normalize
+    assert [of(u) for u in ("https://vkvideo.ru/video-1_2", "https://redd.it/a", "https://on.soundcloud.com/a",
+                            "https://m.ok.ru/video/1", "https://clips.twitch.tv/A", "https://www.twitch.tv/u/clip/A",
+                            "https://www.twitch.tv/videos/1", "https://notok.ru/video/1")] == [
+        "vk", "reddit", "soundcloud", "ok", "twitch", "twitch", None, None]
+    # Different videos must not share a cache entry.
+    assert norm("https://www.facebook.com/watch/?v=123&ref=x") == "https://facebook.com/watch?v=123"
+    assert norm("https://vk.com/video?z=video-1_2&t=5") == "https://vk.com/video?z=video-1_2"
+
+
+def test_progress_covers_video_then_audio():
+    seen = []
+    tracker = downloader._Progress(seen.append)
+    for codecs in ({"vcodec": "avc1", "acodec": "none"}, {"vcodec": "none", "acodec": "mp4a"}):
+        tracker.hook({"status": "downloading", "downloaded_bytes": 50, "total_bytes": 100, "info_dict": codecs})
+        tracker.hook({"status": "finished", "info_dict": codecs})
+    assert seen == pytest.approx([0.45, 0.9, 0.95, 1.0])
+
+
+def test_progress_from_a_real_download(monkeypatch, tmp_path, media_server):
+    monkeypatch.setattr(downloader, "config", type("C", (), {
+        "download_dir": str(tmp_path / "dl"), "max_file_mb": 50, "cookies_file": ""})())
+    clip = {"id": "V", "formats": [{"url": f"{media_server}/v.mp4", "format_id": "0"}]}
+    fake_extract(monkeypatch, {"_type": "playlist", "id": "P", "title": "T", "extractor": "Instagram",
+                               "extractor_key": "Instagram", "webpage_url": "https://instagram.com/p/P",
+                               "entries": [photo_item(media_server, "A"), clip]})
+    seen = []
+    downloader._download_sync("https://instagram.com/p/P", audio=False, progress=seen.append)
+    assert seen[0] == 0.5 and seen[-1] == 1.0 and seen == sorted(seen)
+
+
+def test_soundcloud_is_always_audio(monkeypatch, tmp_path):
+    used = []
+    monkeypatch.setattr(downloader, "_audio_opts", lambda *a: used.append("audio") or {"quiet": True})
+    fake_extract(monkeypatch, None)
+    with pytest.raises(downloader.DownloadFailed):
+        downloader._download_sync("https://soundcloud.com/a/b", audio=False)
+    assert used == ["audio"]
