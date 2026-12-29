@@ -559,9 +559,4 @@ def _search_sync(query: str, limit: int) -> list[Track]:
 
 
 async def search_music(query: str, limit: int = 8) -> list[Track]:
-    try:
-        return await asyncio.to_thread(_search_sync, query, limit)
-    except Exception as e:  # noqa: BLE001 - usually a short network problem
-        log.info("Search failed, trying again: %s", e)
-        await asyncio.sleep(RETRY_WAITS[0])
-        return await asyncio.to_thread(_search_sync, query, limit)
+    return await asyncio.to_thread(_search_sync, query, limit)
