@@ -117,12 +117,19 @@ def test_recognize_tries_several_places(monkeypatch, tmp_path):
     heard = []
 
     class FakeShazam:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            heard.append("closed")
+
         async def recognize(self, sample):
             heard.append(os.path.getsize(sample))
             return answers[len(heard) - 1]
 
     monkeypatch.setattr(recognize, "Shazam", FakeShazam)
     assert asyncio.run(recognize.recognize(path)) == "Shakira - Waka Waka"
+    assert heard.pop() == "closed"
     assert len(heard) == 2 and all(size > 12 * 16000 * 2 for size in heard)
 
 

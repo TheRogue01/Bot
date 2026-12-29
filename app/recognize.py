@@ -46,18 +46,18 @@ def _song_name(answer: dict) -> str | None:
 
 async def recognize(path: str) -> str | None:
     """Return "Artist - Title" for the song in an audio or video file, or None if there is no match."""
-    shazam = Shazam()
     fd, sample = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
     try:
-        for start in _starts(await _duration(path)):
-            code, _ = await _run("ffmpeg", "-y", "-v", "error", "-ss", str(start), "-t", str(SAMPLE_SECONDS),
-                                 "-i", path, "-vn", "-ac", "1", "-ar", "16000", sample)
-            if code != 0:
-                log.info("No readable audio in %s", path)
-                return None
-            if song := _song_name(await shazam.recognize(sample)):
-                return song
+        async with Shazam() as shazam:
+            for start in _starts(await _duration(path)):
+                code, _ = await _run("ffmpeg", "-y", "-v", "error", "-ss", str(start), "-t", str(SAMPLE_SECONDS),
+                                     "-i", path, "-vn", "-ac", "1", "-ar", "16000", sample)
+                if code != 0:
+                    log.info("No readable audio in %s", path)
+                    return None
+                if song := _song_name(await shazam.recognize(sample)):
+                    return song
         return None
     finally:
         os.unlink(sample)
