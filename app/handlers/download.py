@@ -2,6 +2,7 @@
 import html
 import logging
 import re
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
@@ -122,37 +123,34 @@ async def offer_qualities(message: Message, bot: Bot, user_id: int, url: str, la
         await _delete(status)
 
 
-async def _get(bot: Bot, url: str, platform: str, audio: bool, quality: int | None, report, source: Video | None) -> Result:
+async def _get(bot: Bot, url: str, audio: bool, song: bool, quality: int | None, report,
+               source: Video | None) -> Result:
     """Try the ways to get this file, from the most dependable to the least."""
     if audio and source:
         try:
             return await media.extract_song(bot, source, await db.cached_title(normalize(url)))
         except Exception as e:  # noqa: BLE001 - too big to fetch, or no sound in it
             log.info("Couldn't use the video in Telegram for %s: %r", url, e)
-    try:
-        return await download(url, audio=audio, quality=quality, progress=report)
-    except DownloadFailed as e:
-        song = songs.known(url) if audio and platform == "youtube" else None
-        result = await songs.from_soundcloud(*song, report) if song else None
-        if result is None:
-            raise
-        log.info("YouTube refused %s, sent it from SoundCloud: %s", url, e)
-        return result
+    if song:
+        return await songs.fetch(url, report)
+    return await download(url, audio=audio, quality=quality, progress=report)
 
 
 async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang: str,
                        audio: bool = False, quiet: bool = False, quality: int | None = None,
-                       source: Video | None = None) -> None:
+                       source: Video | None = None, song: bool = False, search_seconds: float = 0) -> None:
     """Download `url` and reply to `message`. quiet=True (groups) means no error messages.
 
     source = the same video in Telegram; an MP3 is then made from it without asking the site again.
+    song = picked from a list, so it is sent as it is on the site (M4A), which is faster than making an MP3.
     """
     platform = platform_of(url)
     if platform is None:
         if not quiet:
             await message.reply(t(lang, "unsupported"))
         return
-    audio = audio or platform in AUDIO_ONLY
+    started = time.monotonic()
+    audio = audio or song or platform in AUDIO_ONLY
     by_setting = False
     if platform == "youtube" and not audio and not quiet and quality is None:
         quality = await db.get_quality(user_id)
@@ -166,17 +164,17 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
     norm = normalize(url)
     lid = await db.link_id(norm)
     kind = "audio" if audio else "video"
-    key = f"{norm}|{kind}" + (f":{quality}" if quality and not audio else "")
+    key = f"{norm}|song" if song else f"{norm}|{kind}" + (f":{quality}" if quality and not audio else "")
     markup = services.song_keyboard(lang) if audio else services.video_keyboard(lid, lang)
 
     async def from_cache() -> bool:
-        cached = await db.cache_get(key)
+        cached = await db.cache_get(key) or (await db.cache_get(f"{norm}|audio") if song else None)
         if not cached:
             return False
         try:
             await services.send_cached(message, cached, caption, markup)
         except Exception:  # noqa: BLE001 - file_id expired; download again
-            await db.cache_drop(key)
+            await db.cache_drop(cached["key"])
             return False
         await db.log_download(user_id, platform, kind)
         return True
@@ -203,12 +201,19 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
                 await progress.begin()
             action = "upload_voice" if audio else "upload_video"
             async with ChatActionSender(bot=bot, chat_id=message.chat.id, action=action):
-                result = await _get(bot, url, platform, audio, quality, progress.report if progress else None, source)
+                begun = time.monotonic()
+                result = await _get(bot, url, audio, song, quality, progress.report if progress else None, source)
+                got = time.monotonic()
                 try:
                     sent = await services.send_result(message, result, caption, markup)
                 except TelegramNetworkError as e:  # the file is still here, so only the upload is repeated
                     log.warning("Upload of %s broke, trying once more: %s", url, e)
                     sent = await services.send_result(message, result, caption, markup)
+            steps = {"search": search_seconds, "own queue": begun - started, **result.timings, "all fetching": got - begun,
+                     "upload": time.monotonic() - got}
+            log.info("Sent %s (%s) in %.1f s: %s", url, "song" if song else kind,
+                     search_seconds + time.monotonic() - started,
+                     ", ".join(f"{name} {seconds:.1f}" for name, seconds in steps.items()))
             if sent and (fid := services.file_id_of(sent)):
                 await db.cache_put(key, fid[0], fid[1], result.title)
             await db.log_download(user_id, platform, kind)
@@ -216,7 +221,7 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
         too_big = isinstance(e, TooBig) and by_setting
         if not too_big:
             await report_failure(message, bot, platform, url, e, lang, quiet,
-                                 retry="a" if audio else str(quality or "v"))
+                                 retry="s" if song else "a" if audio else str(quality or "v"))
     finally:
         if result:
             result.cleanup()
@@ -303,7 +308,7 @@ async def on_quality_button(call: CallbackQuery, bot: Bot, lang: str) -> None:
 
 # ---------- "Try again" ----------
 
-@router.callback_query(F.data.regexp(r"^r:\d+:(a|v|\d+)$"))
+@router.callback_query(F.data.regexp(r"^r:\d+:(a|s|v|\d+)$"))
 async def on_retry(call: CallbackQuery, bot: Bot, lang: str) -> None:
     _, lid, what = call.data.split(":")
     url = await db.link_url(int(lid))
@@ -313,5 +318,5 @@ async def on_retry(call: CallbackQuery, bot: Bot, lang: str) -> None:
     await _delete(call.message)
     # Answer the message with the link again if there is one, because ours is gone now.
     target = call.message.reply_to_message or call.message
-    await process_link(target, bot, call.from_user.id, url, lang, audio=what == "a",
+    await process_link(target, bot, call.from_user.id, url, lang, audio=what == "a", song=what == "s",
                        quality=int(what) if what.isdigit() else None)
