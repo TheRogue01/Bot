@@ -268,3 +268,19 @@ def test_recognize_survives_one_bad_answer(monkeypatch, tmp_path):
     answers[:] = [OSError("down")] * 3
     with pytest.raises(OSError):
         asyncio.run(recognize.recognize(path))
+
+
+@pytest.mark.parametrize("text, key", [
+    ("[Instagram] A: This content isn't available to everyone: It can't be seen by certain audiences.", "err_restricted"),
+    ("The uploader has not made this video available in your country", "err_restricted"),
+    ("this is a live stream", "err_live"),
+    ("Video unavailable. This content isn't available, try again later", None),
+    ("Video unavailable. This video has been removed by the uploader", "err_gone"),
+    ("Sign in to confirm you're not a bot", None),
+    ("Sign in to confirm your age", "err_age"),
+])
+def test_what_users_are_told(text, key):
+    from app.handlers.download import post_problem
+    assert post_problem(downloader.DownloadFailed(text)) == key
+    if key:
+        assert not downloader._worth_retrying(downloader.DownloadFailed(text))
