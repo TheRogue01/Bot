@@ -50,6 +50,9 @@ To find the ID, forward a post from that channel to @userinfobot. Without it, in
 ### 3. Run it on a server (recommended, files up to 2 GB)
 You need a Linux server with Docker, for example a $5–10/month VPS.
 
+On Ubuntu, `deploy/setup.sh` does all of the steps below: it installs Docker, asks for your settings and starts the bot.
+Run it again to update.
+
 1. Get `api_id` and `api_hash` at https://my.telegram.org → *API development tools*.
 2. Copy the project to the server, then:
    ```bash
