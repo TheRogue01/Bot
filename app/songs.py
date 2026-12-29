@@ -92,7 +92,7 @@ async def search(query: str, limit: int) -> list[Track]:
             for e in found if e.get("id") and (e.get("duration") or 0) > _PREVIEW_SECONDS][:limit]
 
 
-HEAD_START = 12  # seconds YouTube gets before SoundCloud is asked too; it normally needs about 10
+HEAD_START = 8  # seconds YouTube gets before SoundCloud is asked too; it normally needs less than 5
 _REFUSED = re.compile(r"not a bot|HTTP Error 4(?:03|29)|try again later", re.IGNORECASE)
 _REFUSED_FOR = 600
 _refused_at = float("-inf")

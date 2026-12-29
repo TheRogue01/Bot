@@ -209,7 +209,7 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
                 except TelegramNetworkError as e:  # the file is still here, so only the upload is repeated
                     log.warning("Upload of %s broke, trying once more: %s", url, e)
                     sent = await services.send_result(message, result, caption, markup)
-            steps = {"search": search_seconds, "queue": begun - started, **result.timings, "all fetching": got - begun,
+            steps = {"search": search_seconds, "own queue": begun - started, **result.timings, "all fetching": got - begun,
                      "upload": time.monotonic() - got}
             log.info("Sent %s (%s) in %.1f s: %s", url, "song" if song else kind,
                      search_seconds + time.monotonic() - started,
