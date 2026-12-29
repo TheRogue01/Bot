@@ -107,13 +107,13 @@ async def on_chosen(chosen: ChosenInlineResult, bot: Bot, lang: str) -> None:
         src = FSInputFile(f.path)
         if f.kind == "video":
             sent = await bot.send_video(config.storage_chat_id, src, supports_streaming=True, width=f.width,
-                                        height=f.height, duration=f.duration, request_timeout=services.UPLOAD_TIMEOUT)
+                                        height=f.height, duration=f.duration)
             media = InputMediaVideo(media=sent.video.file_id, caption=caption, supports_streaming=True)
         elif f.kind == "photo":
-            sent = await bot.send_photo(config.storage_chat_id, src, request_timeout=services.UPLOAD_TIMEOUT)
+            sent = await bot.send_photo(config.storage_chat_id, src)
             media = InputMediaPhoto(media=sent.photo[-1].file_id, caption=caption)
         else:
-            sent = await bot.send_audio(config.storage_chat_id, src, request_timeout=services.UPLOAD_TIMEOUT)
+            sent = await bot.send_audio(config.storage_chat_id, src)
             media = InputMediaAudio(media=sent.audio.file_id, caption=caption)
         await bot.edit_message_media(media=media, inline_message_id=imid)
         if len(result.files) == 1 and (fid := services.file_id_of(sent)):

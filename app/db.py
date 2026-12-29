@@ -181,6 +181,16 @@ async def cache_get(key: str) -> aiosqlite.Row | None:
         return await cur.fetchone()
 
 
+async def cached_title(url: str) -> str:
+    """Title of a video sent before, whatever its quality."""
+    async with _conn().execute(
+        "SELECT title FROM cache WHERE key=? OR substr(key, 1, ?)=? ORDER BY created DESC",
+        (f"{url}|video", len(url) + 7, f"{url}|video:"),
+    ) as cur:
+        row = await cur.fetchone()
+        return (row["title"] or "") if row else ""
+
+
 async def cache_put(key: str, file_id: str, media_type: str, title: str | None) -> None:
     await _conn().execute(
         "INSERT OR REPLACE INTO cache (key, file_id, media_type, title, created) VALUES (?, ?, ?, ?, ?)",
