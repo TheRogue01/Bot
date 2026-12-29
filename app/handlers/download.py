@@ -5,6 +5,7 @@ import re
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import CallbackQuery, Message, Video
 from aiogram.utils.chat_action import ChatActionSender
 
@@ -46,6 +47,9 @@ async def gate(message: Message, bot: Bot, user_id: int, lang: str, url: str | N
 # Problems with the post itself: nothing to fix on our side, so admins aren't alerted. The first match wins.
 POST_PROBLEMS = (
     ("err_age", re.compile(r"confirm your age|age.restricted|inappropriate for some users", re.I)),
+    ("err_restricted", re.compile(r"isn.t available to everyone|can.t be seen by certain audiences"
+                                  r"|not available in your (country|region)", re.I)),
+    ("err_live", re.compile(r"live stream|live event", re.I)),
     ("err_private", re.compile(r"\bprivate (video|account|post|profile|user)|video is private|account is private"
                                r"|members.only|only available to followers", re.I)),
     ("err_gone", re.compile(r"HTTP Error 404|does not exist|has been (removed|deleted)|no longer available"
@@ -198,7 +202,11 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
             action = "upload_voice" if audio else "upload_video"
             async with ChatActionSender(bot=bot, chat_id=message.chat.id, action=action):
                 result = await _get(bot, url, platform, audio, quality, progress.report if progress else None, source)
-                sent = await services.send_result(message, result, caption, markup)
+                try:
+                    sent = await services.send_result(message, result, caption, markup)
+                except TelegramNetworkError as e:  # the file is still here, so only the upload is repeated
+                    log.warning("Upload of %s broke, trying once more: %s", url, e)
+                    sent = await services.send_result(message, result, caption, markup)
             if sent and (fid := services.file_id_of(sent)):
                 await db.cache_put(key, fid[0], fid[1], result.title)
             await db.log_download(user_id, platform, kind)

@@ -16,7 +16,7 @@ import pytest  # noqa: E402
 from aiogram import Bot  # noqa: E402
 from aiogram.client.default import DefaultBotProperties  # noqa: E402
 from aiogram.client.session.base import BaseSession  # noqa: E402
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter  # noqa: E402
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter  # noqa: E402
 from aiogram.methods import AnswerCallbackQuery, SendAudio, SendMessage  # noqa: E402
 from aiogram.types import (  # noqa: E402
     Audio, CallbackQuery, Chat, ChatMemberLeft, ChatMemberMember, ChatMemberUpdated, File, FSInputFile, InaccessibleMessage,
@@ -451,6 +451,9 @@ async def test_failures(phone, world, monkeypatch):
         "ERROR: [youtube] x: Private video. Sign in": "private account",
         "ERROR: [TikTok] 1: HTTP Error 404: Not Found": "couldn't find",
         "ERROR: [youtube] x: Sign in to confirm your age": "age-restricted",
+        "ERROR: [Instagram] x: This content isn't available to everyone: It can't be seen by certain audiences.":
+            "Not everyone can see",
+        "this is a live stream": "live stream",
     }
     for i, (error, words) in enumerate(cases.items()):
         world.error = downloader.DownloadFailed(error)
@@ -600,6 +603,20 @@ async def test_search_without_youtube(phone, world, monkeypatch):
     assert "Preview" not in phone.text
     await phone.tap("1")
     assert phone.last.audio and world.downloads == [("https://api.soundcloud.com/tracks/77", True, None)]
+
+
+@scenario
+async def test_broken_upload_is_repeated_without_a_new_download(phone, world, monkeypatch):
+    real, tries = services.send_result, []
+
+    async def flaky(*args):
+        tries.append(1)
+        if len(tries) == 1:
+            raise TelegramNetworkError(None, "Request timeout error")
+        return await real(*args)
+    monkeypatch.setattr(services, "send_result", flaky)
+    await phone.send("https://www.tiktok.com/@a/video/1")
+    assert phone.last.video and len(tries) == 2 and len(world.downloads) == 1
 
 
 @scenario
