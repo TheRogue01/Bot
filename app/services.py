@@ -1,4 +1,5 @@
 """Shared helpers: forced subscription check, sending results, admin alerts, rate limiting."""
+import asyncio
 import logging
 import time
 
@@ -6,7 +7,6 @@ from aiogram import Bot
 from aiogram.enums import ChatMemberStatus
 from aiogram.types import (
     FSInputFile,
-    InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
     InputMediaVideo,
@@ -15,8 +15,9 @@ from aiogram.types import (
 
 from . import db
 from .config import config
-from .downloader import Result
+from .downloader import QualityList, Result
 from .i18n import t
+from .ui import BLUE, GREEN, btn, keyboard, link
 
 log = logging.getLogger(__name__)
 
@@ -50,9 +51,8 @@ async def missing_channels(bot: Bot, user_id: int) -> list:
 
 
 def subscribe_keyboard(channels: list, lang: str) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=t(lang, "join", title=ch["title"]), url=ch["link"])] for ch in channels]
-    rows.append([InlineKeyboardButton(text=t(lang, "sub_check"), callback_data="sub:check")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    rows = [[link(t(lang, "join", title=ch["title"]), ch["link"], BLUE)] for ch in channels]
+    return keyboard(*rows, [btn(t(lang, "sub_check"), "sub:check", GREEN)])
 
 
 # ---------- admin alerts ----------
@@ -76,7 +76,6 @@ async def alert_admins(bot: Bot, text: str, key: str | None = None, every: int =
 # ---------- rate limiting ----------
 
 _last_request: dict[int, float] = {}
-_busy: set[int] = set()
 
 
 def too_fast(user_id: int) -> bool:
@@ -89,20 +88,48 @@ def too_fast(user_id: int) -> bool:
     return False
 
 
+MAX_QUEUE = 5
+_locks: dict[int, asyncio.Lock] = {}
+_queued: dict[int, int] = {}
+
+
+def queue_full(user_id: int) -> bool:
+    return _queued.get(user_id, 0) >= MAX_QUEUE
+
+
 class UserJob:
-    """One download at a time per user."""
+    """One download at a time per user; the next ones wait their turn. Gives False when the queue is full."""
 
     def __init__(self, user_id: int):
         self.user_id = user_id
+        self.joined = False
 
-    def __enter__(self) -> bool:
-        if self.user_id in _busy:
+    @property
+    def must_wait(self) -> bool:
+        return self.user_id in _queued
+
+    async def __aenter__(self) -> bool:
+        if queue_full(self.user_id):
             return False
-        _busy.add(self.user_id)
+        _queued[self.user_id] = _queued.get(self.user_id, 0) + 1
+        try:
+            await _locks.setdefault(self.user_id, asyncio.Lock()).acquire()
+        except BaseException:
+            self._leave()
+            raise
+        self.joined = True
         return True
 
-    def __exit__(self, *exc) -> None:
-        _busy.discard(self.user_id)
+    async def __aexit__(self, *exc) -> None:
+        if self.joined:
+            _locks[self.user_id].release()
+            self._leave()
+
+    def _leave(self) -> None:
+        _queued[self.user_id] -= 1
+        if not _queued[self.user_id]:
+            del _queued[self.user_id]
+            _locks.pop(self.user_id, None)
 
 
 # ---------- sending ----------
@@ -110,10 +137,30 @@ class UserJob:
 UPLOAD_TIMEOUT = 900
 
 
-def audio_keyboard(link_id: int, lang: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=t(lang, "audio_btn"), callback_data=f"a:{link_id}")]]
+def video_keyboard(link_id: int, lang: str) -> InlineKeyboardMarkup:
+    return keyboard(
+        [btn(t(lang, "audio_btn"), f"a:{link_id}", BLUE), btn(t(lang, "music_btn"), f"f:{link_id}")],
+        [btn(t(lang, "round_btn"), "rv")],
     )
+
+
+def song_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return keyboard([btn(t(lang, "save_btn"), "lib:add", BLUE), btn(t(lang, "fx_btn"), "fx:menu")])
+
+
+def _size_label(size: int | None) -> str:
+    return f" · {max(1, round(size / 1024 / 1024))} MB" if size else ""
+
+
+def quality_keyboard(link_id: int, options: QualityList) -> InlineKeyboardMarkup:
+    rows = [[btn(f"🎬 {q.height}p{_size_label(q.size)}", f"q:{link_id}:{q.height}")] for q in options.videos]
+    if rows:
+        rows[-1][0].style = BLUE  # the best quality stands out
+    return keyboard(*rows, [btn(f"🎵 MP3{_size_label(options.mp3_size)}", f"a:{link_id}")])
+
+
+def retry_keyboard(link_id: int, lang: str, what: str) -> InlineKeyboardMarkup:
+    return keyboard([btn(t(lang, "retry_btn"), f"r:{link_id}:{what}", BLUE)])
 
 
 async def send_cached(message: Message, row, caption: str, markup=None) -> Message:
@@ -121,7 +168,7 @@ async def send_cached(message: Message, row, caption: str, markup=None) -> Messa
     if kind == "video":
         return await message.reply_video(row["file_id"], caption=caption, reply_markup=markup)
     if kind == "photo":
-        return await message.reply_photo(row["file_id"], caption=caption, reply_markup=markup)
+        return await message.reply_photo(row["file_id"], caption=caption)
     if kind == "document":
         return await message.reply_document(row["file_id"], caption=caption, reply_markup=markup)
     return await message.reply_audio(row["file_id"], caption=caption, reply_markup=markup)
@@ -139,7 +186,7 @@ async def send_result(message: Message, result: Result, caption: str, markup=Non
                 width=f.width, height=f.height, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,
             )
         if f.kind == "photo":
-            return await message.reply_photo(src, caption=caption, reply_markup=markup, request_timeout=UPLOAD_TIMEOUT)
+            return await message.reply_photo(src, caption=caption, request_timeout=UPLOAD_TIMEOUT)
         return await message.reply_audio(
             src, caption=caption, reply_markup=markup, title=result.title or None,
             performer=result.performer, duration=f.duration, request_timeout=UPLOAD_TIMEOUT,
