@@ -1,21 +1,31 @@
 # Telegram downloader bot
 
-Send a link from TikTok, Instagram, YouTube, X, Pinterest, Facebook, Snapchat or Likee and get the video back.
-Includes MP3 extraction, music search, group and inline mode, forced channel subscription, and an admin panel.
-Texts are in Uzbek, Russian and English.
+Send a link from TikTok, Instagram, YouTube, X, Pinterest, Facebook, Snapchat, Likee, VK, Reddit, Vimeo, Dailymotion,
+SoundCloud, Rutube, OK.ru or a Twitch clip and get the file back. Texts are in Uzbek (Latin and Cyrillic), Russian and English.
 
 ## What it does
 
-**For users**
-- Paste a link to get the video, or the photos of an Instagram post in their original order.
+**Menu** (`/menu`)
+- One picture card that changes in place: top songs, my music, settings, help, add to group, share.
+- `/top` shows the most popular songs in Uzbekistan, Russia, Kazakhstan, Turkey, the USA and the world (from Shazam).
+- `/my` lists the songs a person saved with **❤️ Save**.
+- `/settings` changes the language and the usual YouTube quality, so the bot stops asking.
+
+**Downloads**
+- Paste up to 5 links in one message. They wait in a queue with a live progress bar.
 - YouTube links show quality buttons (360p, 720p, 1080p, MP3) with file sizes.
-- Tap **🎵 MP3** under any video to get the audio only.
-- Tap **🔎 Find music** under a video, or send a video, audio or voice message, to get the full song in it.
-- Type a song name, then pick a track from the list to get the MP3.
-- Add the bot to a group, and shared links turn into playable videos. Errors stay silent there.
-- In any chat, type `@yourbot <link>` (inline mode).
-- `/lang` changes the language. It's picked automatically from the user's Telegram language.
+- Under a video: **🎵 MP3**, **🔎 Find music** and **⭕ Round video** (the first minute).
+- Under a song: **❤️ Save** and **🎛 Effects** (bass, 8D, slowed, sped up, voice message).
+- Private, deleted and age-restricted posts get their own explanation. Other failures get a **🔄 Try again** button.
 - A link that someone already downloaded is sent instantly from Telegram's cache.
+
+**Music**
+- Type a song name and pick a number from the list.
+- Send a video, audio or voice message to get the full song in it.
+
+**Groups and other chats**
+- In a group, shared links turn into videos. Errors stay silent there.
+- In any chat, type `@yourbot <link>` (inline mode).
 
 **Forced subscription**
 - Admins connect one or more channels in `/admin → 📡 Required channels`.
@@ -27,10 +37,11 @@ Texts are in Uzbek, Russian and English.
 **Admin panel (`/admin`, only for IDs in `ADMIN_IDS`)**
 - 📊 Statistics: users, new and active users, users who blocked the bot, downloads by platform.
 - 📢 Broadcast any message (text, photo, video...) to all users, with a final delivery report.
+- 🎨 Bot profile: sets the profile photo and the description in every language.
 - 🚫 Ban and unban users (also `/ban ID` and `/unban ID`).
 - Automatic alerts when a platform's downloads start failing, or on unexpected errors.
 
-Built-in limits: one download at a time per user, a short cooldown between requests, and at most
+Built-in limits: one download at a time per user with up to 5 waiting, a short cooldown between searches, and at most
 `MAX_CONCURRENT_DOWNLOADS` downloads at once. Files are deleted right after they're sent.
 
 ## Setup
@@ -94,12 +105,16 @@ save, act quickly on takedown requests, and keep a backup bot username ready.
 app/
   main.py          start-up, error alerts, bot commands
   config.py        settings from .env
-  db.py            SQLite: users, channels, cache, stats
+  db.py            SQLite: users, channels, cache, saved songs, stats
   downloader.py    yt-dlp wrapper, quality list and music search
   recognize.py     Shazam-style song recognition
   services.py      subscription check, sending, alerts, rate limits
-  i18n.py          uz / ru / en texts
+  ui.py            the look: picture cards, coloured buttons, song lists, progress bar
+  media.py         sound effects, voice messages and round videos (ffmpeg)
+  charts.py        top songs from Shazam
+  i18n.py          texts; Cyrillic Uzbek is made from the Latin texts
   middlewares.py   user registration, language, bans
   handlers/        start, download, music, inline, admin
+assets/            menu pictures and the profile photo
 tests/             run with: pip install pytest && pytest
 ```

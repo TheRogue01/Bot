@@ -13,7 +13,17 @@ CREATE TABLE IF NOT EXISTS users (
     first_seen  INTEGER NOT NULL,
     last_seen   INTEGER NOT NULL,
     banned      INTEGER NOT NULL DEFAULT 0,
-    blocked_bot INTEGER NOT NULL DEFAULT 0
+    blocked_bot INTEGER NOT NULL DEFAULT 0,
+    quality     INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS library (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id   INTEGER NOT NULL,
+    unique_id TEXT NOT NULL,
+    file_id   TEXT NOT NULL,
+    title     TEXT NOT NULL,
+    duration  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(user_id, unique_id)
 );
 CREATE TABLE IF NOT EXISTS channels (
     chat_id  INTEGER PRIMARY KEY,
@@ -52,6 +62,10 @@ async def init(path: str) -> None:
     _db.row_factory = aiosqlite.Row
     await _db.execute("PRAGMA journal_mode=WAL")
     await _db.executescript(SCHEMA)
+    async with _db.execute("PRAGMA table_info(users)") as cur:
+        columns = {row["name"] for row in await cur.fetchall()}
+    if "quality" not in columns:  # database made by an older version
+        await _db.execute("ALTER TABLE users ADD COLUMN quality INTEGER NOT NULL DEFAULT 0")
     await _db.commit()
 
 
@@ -85,6 +99,22 @@ async def touch_user(user_id: int, username: str | None, full_name: str) -> aios
 async def set_lang(user_id: int, lang: str) -> None:
     await _conn().execute("UPDATE users SET lang=? WHERE id=?", (lang, user_id))
     await _conn().commit()
+
+
+async def get_lang(user_id: int) -> str | None:
+    async with _conn().execute("SELECT lang FROM users WHERE id=?", (user_id,)) as cur:
+        row = await cur.fetchone()
+        return row[0] if row else None
+
+
+async def set_quality(user_id: int, quality: int) -> None:
+    """Preferred YouTube quality; 0 means ask every time."""
+    await _conn().execute("UPDATE users SET quality=? WHERE id=?", (quality, user_id))
+    await _conn().commit()
+
+
+async def get_quality(user_id: int) -> int:
+    return await _scalar("SELECT COALESCE((SELECT quality FROM users WHERE id=?), 0)", user_id)
 
 
 async def set_banned(user_id: int, banned: bool) -> bool:
@@ -161,6 +191,39 @@ async def cache_put(key: str, file_id: str, media_type: str, title: str | None) 
 
 async def cache_drop(key: str) -> None:
     await _conn().execute("DELETE FROM cache WHERE key=?", (key,))
+    await _conn().commit()
+
+
+# ---------- saved songs ----------
+
+async def library_add(user_id: int, unique_id: str, file_id: str, title: str, duration: int) -> bool:
+    """Returns False when the song was saved before."""
+    cur = await _conn().execute(
+        "INSERT OR IGNORE INTO library (user_id, unique_id, file_id, title, duration) VALUES (?, ?, ?, ?, ?)",
+        (user_id, unique_id, file_id, title, duration),
+    )
+    await _conn().commit()
+    return cur.rowcount > 0
+
+
+async def library_count(user_id: int) -> int:
+    return await _scalar("SELECT COUNT(*) FROM library WHERE user_id=?", user_id)
+
+
+async def library_page(user_id: int, limit: int, offset: int) -> list[aiosqlite.Row]:
+    async with _conn().execute(
+        "SELECT * FROM library WHERE user_id=? ORDER BY id DESC LIMIT ? OFFSET ?", (user_id, limit, offset)
+    ) as cur:
+        return list(await cur.fetchall())
+
+
+async def library_get(user_id: int, song_id: int) -> aiosqlite.Row | None:
+    async with _conn().execute("SELECT * FROM library WHERE user_id=? AND id=?", (user_id, song_id)) as cur:
+        return await cur.fetchone()
+
+
+async def library_remove(user_id: int, song_id: int) -> None:
+    await _conn().execute("DELETE FROM library WHERE user_id=? AND id=?", (user_id, song_id))
     await _conn().commit()
 
 

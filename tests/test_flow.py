@@ -10,7 +10,7 @@ os.environ.setdefault("ADMIN_IDS", "1")
 from aiogram import Bot, Dispatcher  # noqa: E402
 from aiogram.client.session.base import BaseSession  # noqa: E402
 from aiogram.methods import (  # noqa: E402
-    AnswerCallbackQuery, EditMessageText, GetChat, GetChatMember, GetMe, SendMessage, SendVideo,
+    AnswerCallbackQuery, EditMessageText, GetChat, GetChatMember, GetMe, SendMessage, SendPhoto, SendVideo,
 )
 from aiogram.types import (  # noqa: E402
     CallbackQuery, Chat, ChatFullInfo, ChatMemberAdministrator, ChatMemberLeft, ChatMemberMember, Message, Update, User, Video,
@@ -96,7 +96,7 @@ def test_flow(monkeypatch):
         dp.include_router(setup_routers())
 
         # Fake downloader: produce a small mp4 file.
-        async def fake_download(url, audio=False, quality=None):
+        async def fake_download(url, audio=False, progress=None, quality=None):
             d = tempfile.mkdtemp()
             p = os.path.join(d, "a.mp4")
             open(p, "wb").write(b"0")
@@ -117,8 +117,8 @@ def test_flow(monkeypatch):
         # A normal user sends a link: must be asked to subscribe.
         session.calls.clear()
         await dp.feed_update(bot, msg_update(7, "https://www.tiktok.com/@a/video/1", 3))
-        texts = [c.text for c in session.calls if isinstance(c, SendMessage)]
-        assert any("join the channels" in x for x in texts), texts
+        texts = [c.caption for c in session.calls if isinstance(c, SendPhoto)]
+        assert any("Join the channels" in x for x in texts), texts
         assert not any(isinstance(c, SendVideo) for c in session.calls)
 
         # User joins and taps Check: the pending link is downloaded.

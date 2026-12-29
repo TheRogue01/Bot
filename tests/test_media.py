@@ -51,7 +51,7 @@ def test_missing_vertical_and_widescreen_qualities(monkeypatch):
 def test_quality_keyboard():
     options = downloader.QualityList("T", [downloader.Quality(720, 20 * MB), downloader.Quality(1080, None)], 3 * MB)
     buttons = [(b.text, b.callback_data) for row in services.quality_keyboard(7, options).inline_keyboard for b in row]
-    assert buttons == [("📹 720p · 20 MB", "q:7:720"), ("📹 1080p", "q:7:1080"), ("🎵 MP3 · 3 MB", "a:7")]
+    assert buttons == [("🎬 720p · 20 MB", "q:7:720"), ("🎬 1080p", "q:7:1080"), ("🎵 MP3 · 3 MB", "a:7")]
 
 
 @pytest.fixture
