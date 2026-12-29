@@ -110,6 +110,13 @@ def test_instagram_single_photo(monkeypatch, tmp_path, media_server):
     assert [f.kind for f in result.files] == ["photo"]
 
 
+@pytest.fixture(autouse=True)
+def fresh_limits(monkeypatch):
+    recognize._slots.clear()
+    monkeypatch.setattr(recognize, "_paused_until", float("-inf"))
+    monkeypatch.setattr(recognize, "_refusals", 0)
+
+
 def test_recognize_tries_several_places(monkeypatch, tmp_path):
     path = str(tmp_path / "a.mp3")
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=60", path], check=True)
@@ -117,11 +124,8 @@ def test_recognize_tries_several_places(monkeypatch, tmp_path):
     heard = []
 
     class FakeShazam:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            heard.append("closed")
+        def __init__(self, http_client):
+            pass
 
         async def recognize(self, sample):
             heard.append(os.path.getsize(sample))
@@ -129,7 +133,6 @@ def test_recognize_tries_several_places(monkeypatch, tmp_path):
 
     monkeypatch.setattr(recognize, "Shazam", FakeShazam)
     assert asyncio.run(recognize.recognize(path)) == "Shakira - Waka Waka"
-    assert heard.pop() == "closed"
     assert len(heard) == 2 and all(size > 12 * 16000 * 2 for size in heard)
 
 
@@ -252,10 +255,7 @@ def test_recognize_survives_one_bad_answer(monkeypatch, tmp_path):
     answers = [OSError("down"), {"track": {"title": "T", "subtitle": "A"}}]
 
     class FakeShazam:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
+        def __init__(self, http_client):
             pass
 
         async def recognize(self, sample):
@@ -266,8 +266,72 @@ def test_recognize_survives_one_bad_answer(monkeypatch, tmp_path):
     monkeypatch.setattr(recognize, "Shazam", FakeShazam)
     assert asyncio.run(recognize.recognize(path)) == "A - T"
     answers[:] = [OSError("down")] * 3
-    with pytest.raises(OSError):
+    recognize._slots.clear()
+    with pytest.raises(recognize.RecognitionBusy):
         asyncio.run(recognize.recognize(path))
+    assert len(answers) == 1, "two failures in a row are enough"
+
+
+@pytest.mark.parametrize("duration, samples", [(3, 1), (18.5, 1), (30, 2), (60, 3)])
+def test_short_recordings_use_fewer_requests(duration, samples):
+    starts = recognize._starts(duration)
+    assert len(starts) == samples and all(0 <= s <= max(duration - 12, 0) for s in starts)
+
+
+@pytest.fixture
+def shazam(monkeypatch, tmp_path):
+    """A Shazam that, like the real one, refuses the 4th request within 30 seconds. Time is simulated."""
+    path = str(tmp_path / "a.mp3")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=5", path], check=True)
+
+    class World:
+        now, asked, refused, down = 1000.0, [], 0, False
+    world = World()
+    world.asked = []
+
+    class FakeShazam:
+        def __init__(self, http_client):
+            assert http_client.retry_options.attempts == 2 and 429 not in http_client.retry_options.statuses
+
+        async def recognize(self, sample):
+            if world.down or len([t for t in world.asked if t > world.now - 29]) >= 3:
+                world.refused += 1
+                raise recognize.RateLimited("429")
+            world.asked.append(world.now)
+            return {"track": {"title": "T", "subtitle": "A"}}
+
+    async def sleep(seconds):
+        world.now += seconds
+    monkeypatch.setattr(recognize, "Shazam", FakeShazam)
+    monkeypatch.setattr(recognize.time, "monotonic", lambda: world.now)
+    monkeypatch.setattr(recognize.asyncio, "sleep", sleep)
+    world.recognize = lambda: asyncio.run(recognize.recognize(path))
+    return world
+
+
+def test_recognize_waits_instead_of_being_refused(shazam):
+    for _ in range(7):
+        assert shazam.recognize() == "A - T"
+    assert shazam.refused == 0 and shazam.asked[2] == 1000 and shazam.now == 1060
+
+
+def test_recognize_recovers_from_one_refusal(shazam):
+    shazam.asked = [999.0] * 3  # someone else on this address used the limit up
+    assert shazam.recognize() == "A - T"
+    assert shazam.refused == 1 and shazam.now == 1030
+
+
+def test_recognize_leaves_shazam_alone_while_it_refuses(shazam):
+    shazam.down = True
+    with pytest.raises(recognize.RecognitionBusy):
+        shazam.recognize()
+    assert shazam.refused == 2
+    for _ in range(5):
+        with pytest.raises(recognize.RecognitionBusy):
+            shazam.recognize()
+    assert shazam.refused == 2, "no more requests during the pause"
+    shazam.down, shazam.now = False, shazam.now + 60
+    assert shazam.recognize() == "A - T"
 
 
 @pytest.mark.parametrize("text, key", [
