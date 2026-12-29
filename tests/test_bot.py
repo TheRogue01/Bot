@@ -215,7 +215,7 @@ class World:
         self.clip, self.downloads, self.error, self.delay = clip, [], None, 0
         self.alerts = []
 
-    async def download(self, url, audio=False, quality=None, progress=None):
+    async def download(self, url, audio=False, quality=None, progress=None, song=False):
         self.downloads.append((url, audio, quality))
         if progress:
             progress(0.4)
@@ -245,7 +245,7 @@ def world(clip, monkeypatch):
 
     async def alert(bot, text, key=None, every=0):
         w.alerts.append(text)
-    for module in (dl, music):
+    for module in (dl, music, songs):
         monkeypatch.setattr(module, "download", w.download)
     monkeypatch.setattr(songs, "search_music", w.search)
     monkeypatch.setattr(music, "recognize", recognize)
@@ -551,22 +551,70 @@ async def test_admin_panel(phone, world, monkeypatch):
     assert "SetMyProfilePhoto" in done and done.count("SetMyDescription") == 4
 
 
+FOUND = [{"title": "shape of you & <0>", "uploader": "Ch", "duration": 51, "url": "https://soundcloud.com/x/1"}]
+
+
 @scenario
 async def test_song_from_soundcloud_when_youtube_refuses(phone, world, monkeypatch):
-    real = world.download
+    real, asked = world.download, []
 
-    async def refused(url, **kw):
-        raise downloader.DownloadFailed("Sign in to confirm you're not a bot")
-    found = [{"title": "shape of you & <0>", "uploader": "Ch", "duration": 51, "url": "https://soundcloud.com/x/1"}]
-    monkeypatch.setattr(dl, "download", refused)
-    monkeypatch.setattr(songs, "download", real)
-    monkeypatch.setattr(songs, "_search", lambda query: found)
+    async def download(url, **kw):
+        assert kw["song"] is True
+        if "youtube" in url:
+            asked.append(url)
+            raise downloader.DownloadFailed("Sign in to confirm you're not a bot")
+        return await real(url, **kw)
+    monkeypatch.setattr(songs, "download", download)
+    monkeypatch.setattr(songs, "_search", lambda query: FOUND)
+    monkeypatch.setattr(songs, "_refused_at", float("-inf"))
     await phone.send("shape of you")
     results = phone.last
     await phone.tap("1", results)
     assert phone.last.audio and world.downloads == [("https://soundcloud.com/x/1", True, None)]
+    await phone.tap("1", results)
+    assert phone.last.audio and len(world.downloads) == 1, "the second time it comes from memory"
     await phone.tap("9", results)  # not on SoundCloud with that length: say so instead of sending a wrong song
     assert phone.labels() == ["🔄 Try again"]
+    await phone.tap("Try again")
+    assert len(asked) == 3 and phone.labels() == ["🔄 Try again"]
+
+
+def test_slow_youtube_does_not_hold_up_a_song(monkeypatch, tmp_path):
+    folders = []
+
+    async def download(url, **kw):
+        await asyncio.sleep(0.3 if "youtube" in url else 0.05)
+        folder = tmp_path / ("yt" if "youtube" in url else "sc")
+        folder.mkdir()
+        folders.append(folder)
+        return downloader.Result(str(folder), folder.name, None)
+    monkeypatch.setattr(songs, "download", download)
+    monkeypatch.setattr(songs, "_search", lambda query: FOUND)
+    monkeypatch.setattr(songs, "_refused_at", float("-inf"))
+    songs.remember([downloader.Track("abc", "shape of you & <0>", "Ch", 51)])
+
+    async def go(head_start):
+        monkeypatch.setattr(songs, "HEAD_START", head_start)
+        result = await songs.fetch("https://www.youtube.com/watch?v=abc")
+        await asyncio.sleep(0.4)
+        return result.title
+    assert asyncio.run(go(0.1)) == "sc"
+    assert [f.name for f in folders if f.exists()] == ["sc"], "the slower copy is deleted"
+    folders[0].rmdir()
+    assert asyncio.run(go(5)) == "yt"
+    assert [f.name for f in folders] == ["sc", "yt", "yt"], "a quick YouTube is used alone"
+
+
+def test_chart_with_broken_quotes():
+    """A real row from the USA chart; it made the whole list fail."""
+    text = ('\ufeff\n"Tuesday, 29 December 2026 [performance over the past 7 days]"\nRank,Artist,Title\n'
+            '1,"Madvillain","All Caps"\n'
+            '186,"Peter Cetera","Glory of Love (Theme from "the Karate Kid, Pt. II")"\n'
+            '3,"","No artist"\n4,"A, B","One, Two"\n')
+    rows = [(r.rank, r.artist, r.title) for r in charts.parse_chart(text)]
+    assert rows[0] == (1, "Madvillain", "All Caps") and rows[-1] == (4, "A, B", "One, Two") and len(rows) == 3
+    assert rows[1][1] == "Peter Cetera" and rows[1][2].startswith("Glory of Love") and '"' not in rows[1][2]
+    assert charts.shazamio.api.parse_chart_csv is charts.parse_chart
 
 
 def test_soundcloud_choice():

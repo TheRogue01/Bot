@@ -67,7 +67,7 @@ async def _ffmpeg(*args: str) -> None:
 
 async def add_effect(path: str, effect: str) -> str:
     out = f"{path}.mp3"
-    await _ffmpeg("-i", path, "-vn", "-af", EFFECTS[effect], "-c:a", "libmp3lame", "-b:a", "192k", out)
+    await _ffmpeg("-i", path, "-vn", "-af", EFFECTS[effect], "-c:a", "libmp3lame", "-b:a", "192k", "-compression_level", "9", out)
     return out
 
 
@@ -95,7 +95,7 @@ async def extract_song(bot: Bot, video, title: str) -> Result:
         folder = tempfile.mkdtemp()
         out = os.path.join(folder, "audio.mp3")
         try:
-            await _ffmpeg("-i", path, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", out)
+            await _ffmpeg("-i", path, "-vn", "-c:a", "libmp3lame", "-b:a", "192k", "-compression_level", "9", out)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise

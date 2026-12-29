@@ -96,7 +96,7 @@ def test_flow(monkeypatch):
         dp.include_router(setup_routers())
 
         # Fake downloader: produce a small mp4 file.
-        async def fake_download(url, audio=False, progress=None, quality=None):
+        async def fake_download(url, audio=False, progress=None, quality=None, song=False):
             d = tempfile.mkdtemp()
             p = os.path.join(d, "a.mp4")
             open(p, "wb").write(b"0")
@@ -153,13 +153,14 @@ def test_flow(monkeypatch):
             assert query == "Shakira - Waka Waka"
             return [downloader.Track("SONG", "Waka", "Shakira", 200)]
         monkeypatch.setattr(music, "download", fake_download)
+        monkeypatch.setattr(music.songs, "download", fake_download)
         monkeypatch.setattr(music, "recognize", fake_recognize)
         monkeypatch.setattr(music.songs, "search_music", fake_search)
         session.calls.clear()
         lid = await db.link_id("https://tiktok.com/@a/video/1")
         await dp.feed_update(bot, button(f"f:{lid}", 8))
         assert any("Waka Waka" in c.text for c in session.calls if isinstance(c, SendMessage))
-        assert await db.cache_get("https://youtube.com/watch?v=SONG|audio")
+        assert await db.cache_get("https://youtube.com/watch?v=SONG|song")
 
         # Second request is served from cache (no new download).
         monkeypatch.setattr(dl_handlers, "download", None)

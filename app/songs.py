@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import re
+import time
 from collections import OrderedDict
 
 import yt_dlp
@@ -12,6 +13,8 @@ log = logging.getLogger(__name__)
 
 # YouTube address -> the song behind it, for songs people picked from a list.
 _known: OrderedDict[str, tuple[str, int]] = OrderedDict()
+
+_by_name: OrderedDict[str, Track] = OrderedDict()  # chart and recognized songs that were looked up before
 
 _EXTRAS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\b(?:feat|ft)\b.*", re.IGNORECASE)
 # Changed versions of a song. Skipped unless the person asked for one.
@@ -34,10 +37,6 @@ def remember(tracks: list[Track], name: str | None = None) -> None:
         _known.move_to_end(tr.video_id)
     while len(_known) > 5000:
         _known.popitem(last=False)
-
-
-def known(url: str) -> tuple[str, int] | None:
-    return _known.get(url.rsplit("v=", 1)[-1])
 
 
 def _words(text: str) -> set[str]:
@@ -75,16 +74,67 @@ def address(track_id: str) -> str:
 
 async def search(query: str, limit: int) -> list[Track]:
     """Songs from YouTube, or from SoundCloud when YouTube's search doesn't work."""
+    if limit == 1 and (known_track := _by_name.get(query)):
+        return [known_track]
     for attempt in range(2):
         try:
             tracks = await search_music(query, limit=limit)
             remember(tracks)
+            if limit == 1 and tracks:
+                _by_name[query] = tracks[0]
+                while len(_by_name) > 2000:
+                    _by_name.popitem(last=False)
             return tracks
         except Exception as e:  # noqa: BLE001
             log.warning("YouTube search failed (attempt %d) for %s: %s", attempt + 1, query, e)
     found = await asyncio.to_thread(_search, query)
     return [Track(f"~{e['id']}", e.get("title") or "?", e.get("uploader") or "", int(e["duration"]))
             for e in found if e.get("id") and (e.get("duration") or 0) > _PREVIEW_SECONDS][:limit]
+
+
+HEAD_START = 12  # seconds YouTube gets before SoundCloud is asked too; it normally needs about 10
+_REFUSED = re.compile(r"not a bot|HTTP Error 4(?:03|29)|try again later", re.IGNORECASE)
+_REFUSED_FOR = 600
+_refused_at = float("-inf")
+
+
+def _clean_up(task: asyncio.Task) -> None:
+    """The slower source finished after the song was sent."""
+    if not task.cancelled() and not task.exception() and task.result():
+        task.result().cleanup()
+
+
+async def fetch(url: str, progress=None) -> Result:
+    """A song from YouTube or, when YouTube is slow or refuses, from SoundCloud. The first one ready wins."""
+    global _refused_at
+    song = _known.get(url.rsplit("v=", 1)[-1])
+    youtube = asyncio.create_task(download(url, audio=True, song=True, progress=progress))
+    if song is None:
+        return await youtube
+    just_refused = time.monotonic() - _refused_at < _REFUSED_FOR
+    await asyncio.wait({youtube}, timeout=0 if just_refused else HEAD_START)
+    if youtube.done() and not youtube.exception():
+        return youtube.result()
+    soundcloud = asyncio.create_task(from_soundcloud(*song, progress))
+    running, winner = {youtube, soundcloud}, None
+    try:
+        while running and winner is None:
+            done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task is youtube and task.exception():
+                    if _REFUSED.search(str(task.exception())):
+                        _refused_at = time.monotonic()
+                elif winner is None and task.result():
+                    winner = task
+    finally:
+        for task in (youtube, soundcloud):
+            if task is not winner:
+                task.add_done_callback(_clean_up)
+    if winner is None:
+        raise youtube.exception()
+    if winner is soundcloud:
+        log.info("Song for %s came from SoundCloud", url)
+    return winner.result()
 
 
 async def from_soundcloud(title: str, duration: int, progress=None) -> Result | None:
@@ -96,7 +146,7 @@ async def from_soundcloud(title: str, duration: int, progress=None) -> Result | 
         return None
     for url in choices[:4]:  # some copies are locked, others play fine
         try:
-            return await download(url, audio=True, progress=progress)
+            return await download(url, audio=True, song=True, progress=progress)
         except (DownloadFailed, TooBig) as e:
             log.info("SoundCloud copy %s failed: %s", url, e)
     return None

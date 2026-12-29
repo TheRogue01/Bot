@@ -23,7 +23,8 @@ router = Router(name="music")
 
 
 async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: str) -> None:
-    """Find a song by name and send it as MP3."""
+    """Find a song by name and send it."""
+    started = time.monotonic()
     try:
         tracks = await songs.search(song, limit=1)
     except Exception as e:  # noqa: BLE001
@@ -33,7 +34,8 @@ async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: s
         await message.reply(t(lang, "no_results"))
         return
     songs.remember(tracks, name=song)
-    await process_link(message, bot, user_id, songs.address(tracks[0].video_id), lang, audio=True)
+    await process_link(message, bot, user_id, songs.address(tracks[0].video_id), lang, song=True,
+                       search_seconds=time.monotonic() - started)
 
 
 # ---------- recognition ----------
@@ -359,4 +361,4 @@ async def on_track(call: CallbackQuery, bot: Bot, lang: str) -> None:
     url = songs.address(call.data[2:])
     await call.answer()
     if await gate(call.message, bot, call.from_user.id, lang, url, audio=True):
-        await process_link(call.message, bot, call.from_user.id, url, lang, audio=True)
+        await process_link(call.message, bot, call.from_user.id, url, lang, song=True)
