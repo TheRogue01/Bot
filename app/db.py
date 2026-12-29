@@ -70,8 +70,10 @@ async def init(path: str) -> None:
 
 
 async def close() -> None:
+    global _db
     if _db:
         await _db.close()
+        _db = None
 
 
 def _conn() -> aiosqlite.Connection:
