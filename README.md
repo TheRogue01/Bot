@@ -22,6 +22,7 @@ SoundCloud, Rutube, OK.ru or a Twitch clip and get the file back. Texts are in U
 **Music**
 - Type a song name and pick a number from the list.
 - Send a video, audio or voice message to get the full song in it.
+- If YouTube refuses a song, the bot looks for the same song on SoundCloud.
 
 **Groups and other chats**
 - In a group, shared links turn into videos. Errors stay silent there.
@@ -74,7 +75,14 @@ Run it again to update.
    ```
 3. Open your bot in Telegram, send `/start`, then `/admin`.
 
-### Or run it on your own computer (for testing, 50 MB limit)
+### Or run it on a Windows PC (files up to 2 GB)
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and open it. Wait for "Engine running".
+2. Double-click `start-windows.bat`. The first time, it opens the settings file for you to fill in.
+3. Send `/start` to your bot. Run the same file again to update.
+
+The bot works while the PC is on and Docker Desktop is open. Never run two copies of the bot at the same time.
+
+### Or run it without Docker (for testing, 50 MB limit)
 Requires Python 3.11+ and ffmpeg.
 ```bash
 pip install -r requirements.txt
@@ -92,8 +100,9 @@ If you already ran `logOut` for the local server, wait 10 minutes before using t
 - Sites change often. yt-dlp updates itself every time the container starts, so `docker compose restart bot`
   is usually the fix when a platform stops working. You'll get an alert in Telegram when that happens.
 - If Instagram or YouTube block the server, export cookies from a logged-in browser (Netscape format)
-  to `data/cookies.txt`. Use a spare account, not your personal one.
-- Data (users, channels, cache) is stored in `data/bot.db`. Back it up from time to time.
+  to `cookies/cookies.txt`. Use a spare account, not your personal one.
+- Data (users, channels, saved songs, cache) is stored in the Docker volume `bot-data`. Back it up from time to time:
+  `docker compose cp bot:/data ./backup` (the folder contains your users, so keep it private).
 
 ## Legal note
 Downloading from YouTube, Instagram, TikTok and others is against their terms of service, and copyright
@@ -112,6 +121,7 @@ app/
   ui.py            the look: picture cards, coloured buttons, song lists, progress bar
   media.py         sound effects, voice messages and round videos (ffmpeg)
   charts.py        top songs from Shazam
+  songs.py         SoundCloud backup when YouTube refuses a song
   i18n.py          texts; Cyrillic Uzbek is made from the Latin texts
   middlewares.py   user registration, language, bans
   handlers/        start, download, music, inline, admin
