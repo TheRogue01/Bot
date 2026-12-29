@@ -23,9 +23,12 @@ async def top_songs(place: str) -> list[str]:
             return saved[1]
         try:
             shazam = Shazam()
-            chart = await asyncio.wait_for(
-                shazam.top_world_tracks(limit=SIZE) if place == "WW"
-                else shazam.top_country_tracks(place, limit=SIZE), 20)
+            try:
+                chart = await asyncio.wait_for(
+                    shazam.top_world_tracks(limit=SIZE) if place == "WW"
+                    else shazam.top_country_tracks(place, limit=SIZE), 20)
+            finally:
+                await shazam.close()
             songs = [f"{row.artist} - {row.title}" for row in chart]
         except Exception:  # noqa: BLE001
             log.exception("Chart %s failed", place)

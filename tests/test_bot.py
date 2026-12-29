@@ -22,7 +22,7 @@ from aiogram.types import (  # noqa: E402
     Message, MessageEntity, PhotoSize, Update, User, Video, VideoNote, Voice,
 )
 
-from app import charts, db, downloader, i18n, main, media, services, ui  # noqa: E402
+from app import charts, db, downloader, i18n, main, media, services, songs, ui  # noqa: E402
 from app.handlers import download as dl  # noqa: E402
 from app.handlers import music  # noqa: E402
 
@@ -543,6 +543,35 @@ async def test_admin_panel(phone, world, monkeypatch):
     assert "Done" in owner.text and not world.alerts
     done = [type(m).__name__ for m in phone.tg.log]
     assert "SetMyProfilePhoto" in done and done.count("SetMyDescription") == 4
+
+
+@scenario
+async def test_song_from_soundcloud_when_youtube_refuses(phone, world, monkeypatch):
+    real = world.download
+
+    async def refused(url, **kw):
+        raise downloader.DownloadFailed("Sign in to confirm you're not a bot")
+    found = [{"title": "shape of you & <0>", "uploader": "Ch", "duration": 51, "url": "https://soundcloud.com/x/1"}]
+    monkeypatch.setattr(dl, "download", refused)
+    monkeypatch.setattr(songs, "download", real)
+    monkeypatch.setattr(songs, "_search", lambda query: found)
+    await phone.send("shape of you")
+    results = phone.last
+    await phone.tap("1", results)
+    assert phone.last.audio and world.downloads == [("https://soundcloud.com/x/1", True, None)]
+    await phone.tap("9", results)  # not on SoundCloud with that length: say so instead of sending a wrong song
+    assert phone.labels() == ["🔄 Try again"]
+
+
+def test_soundcloud_choice():
+    def item(title, uploader, duration):
+        return {"title": title, "uploader": uploader, "duration": duration, "url": title}
+    found = [item("Waka Waka (This Time for Africa)", "Shakira", 30.0), item("Shakira - Waka Waka (sped up)", "J", 166),
+             item("Shakira Interview", "Radio", 205), item("Shakira - Waka Waka Live", "O", 214)]
+    title = "Shakira - Waka Waka (This Time for Africa) (Official Song)"
+    assert songs.pick(title, 211, found) == ["Shakira - Waka Waka Live"]
+    assert songs.pick(title, 150, found) == []
+    assert songs.pick("Shakira - Waka Waka (sped up)", 166, found) == ["Shakira - Waka Waka (sped up)"]
 
 
 @scenario

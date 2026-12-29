@@ -8,7 +8,7 @@ from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.chat_action import ChatActionSender
 
-from .. import db, services
+from .. import db, services, songs
 from ..config import config
 from ..downloader import (
     AUDIO_ONLY,
@@ -174,8 +174,15 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
                 await progress.begin()
             action = "upload_voice" if audio else "upload_video"
             async with ChatActionSender(bot=bot, chat_id=message.chat.id, action=action):
-                result = await download(url, audio=audio, quality=quality,
-                                        progress=progress.report if progress else None)
+                report = progress.report if progress else None
+                try:
+                    result = await download(url, audio=audio, quality=quality, progress=report)
+                except DownloadFailed as e:
+                    song = songs.known(url) if audio and platform == "youtube" else None
+                    result = await songs.from_soundcloud(*song, report) if song else None
+                    if result is None:
+                        raise
+                    log.info("YouTube refused %s, sent it from SoundCloud: %s", url, e)
                 sent = await services.send_result(message, result, caption, markup)
             if sent and (fid := services.file_id_of(sent)):
                 await db.cache_put(key, fid[0], fid[1], result.title)

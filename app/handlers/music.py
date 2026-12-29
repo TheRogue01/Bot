@@ -11,7 +11,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, Message
 from aiogram.utils.chat_action import ChatActionSender
 
-from .. import charts, db, media, services
+from .. import charts, db, media, services, songs
 from ..downloader import TooBig, Track, download, platform_of, search_music
 from ..i18n import t
 from ..recognize import recognize
@@ -32,6 +32,7 @@ async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: s
     if not tracks:
         await message.reply(t(lang, "no_results"))
         return
+    songs.remember(tracks, name=song)
     await process_link(message, bot, user_id, f"https://www.youtube.com/watch?v={tracks[0].video_id}", lang, audio=True)
 
 
@@ -105,16 +106,16 @@ def _place_label(place: str, lang: str) -> str:
 
 
 async def _top_card(place: str, page: int, lang: str):
-    songs = await charts.top_songs(place)
+    chart = await charts.top_songs(place)
     places = [btn(flag, f"top:{code}:0", GREEN if code == place else None) for code, flag in charts.PLACES.items()]
     back = [btn(t(lang, "b_back"), "nav:home")]
-    if not songs:
+    if not chart:
         return "top", t(lang, "top_failed"), keyboard(places, back)
     first = page * PAGE
-    shown = songs[first:first + PAGE]
+    shown = chart[first:first + PAGE]
     text = f"{t(lang, 'top_title', place=_place_label(place, lang))}\n\n{song_lines([(s, 0) for s in shown], first + 1)}"
     rows = number_rows([f"c:{place}:{first + i}" for i in range(len(shown))], first + 1)
-    return "top", text, keyboard(*rows, page_row(page, len(songs), f"top:{place}:{{page}}"), places, back)
+    return "top", text, keyboard(*rows, page_row(page, len(chart), f"top:{place}:{{page}}"), places, back)
 
 
 @router.message(Command("top"), F.chat.type == ChatType.PRIVATE)
@@ -133,11 +134,11 @@ async def on_top_page(call: CallbackQuery, lang: str) -> None:
 @router.callback_query(F.data.regexp(r"^c:[A-Z]{2}:\d+$"))
 async def on_top_song(call: CallbackQuery, bot: Bot, lang: str) -> None:
     _, place, index = call.data.split(":")
-    songs = await charts.top_songs(place) if place in charts.PLACES else []
-    if int(index) >= len(songs):
+    chart = await charts.top_songs(place) if place in charts.PLACES else []
+    if int(index) >= len(chart):
         await call.answer(t(lang, "top_failed"), show_alert=True)
         return
-    song = songs[int(index)]
+    song = chart[int(index)]
     await call.answer(song[:190])
     if await gate(call.message, bot, call.from_user.id, lang):
         await send_song(call.message, bot, call.from_user.id, lang, song)
@@ -154,15 +155,15 @@ async def _my_card(user_id: int, page: int, lang: str, removing: bool = False):
     if not total:
         return "library", t(lang, "my_empty"), keyboard([btn(t(lang, "b_top"), "top:UZ:0", BLUE)], back)
     page = min(page, (total - 1) // PAGE)
-    songs = await db.library_page(user_id, PAGE, page * PAGE)
+    saved = await db.library_page(user_id, PAGE, page * PAGE)
     first = page * PAGE + 1
-    text = f"{t(lang, 'my_title', n=total)}\n\n{song_lines([(s['title'], s['duration']) for s in songs], first)}"
+    text = f"{t(lang, 'my_title', n=total)}\n\n{song_lines([(s['title'], s['duration']) for s in saved], first)}"
     if removing:
         text += f"\n\n{t(lang, 'my_pick_delete')}"
-        rows = number_rows([f"ld:{s['id']}:{page}" for s in songs], first, RED)
+        rows = number_rows([f"ld:{s['id']}:{page}" for s in saved], first, RED)
         switch = btn(t(lang, "my_done"), f"my:{page}", GREEN)
     else:
-        rows = number_rows([f"l:{s['id']}" for s in songs], first)
+        rows = number_rows([f"l:{s['id']}" for s in saved], first)
         switch = btn(t(lang, "my_edit"), f"myd:{page}")
     return "library", text, keyboard(*rows, page_row(page, total, "myd:{page}" if removing else "my:{page}"),
                                      [switch], back)
@@ -331,6 +332,7 @@ async def on_search(message: Message, bot: Bot, lang: str) -> None:
     if not tracks:
         await status.edit_text(t(lang, "no_results"))
         return
+    songs.remember(tracks)
     _next_search += 1
     _searches[_next_search] = (query, tracks)
     while len(_searches) > 1000:
