@@ -65,8 +65,10 @@ MP3_KBPS = 192
 
 # YouTube answers each kind of "player" differently, and often refuses one while accepting another.
 # None is yt-dlp's own choice. Each retry moves on to the next entry.
-YOUTUBE_PLAYERS: tuple[list[str] | None, ...] = (None, ["tv_downgraded"], ["visionos", "web_safari"])
-RETRY_WAITS = (2, 5)  # seconds before the second and third attempt
+# visionos comes first because it is the quickest: no JavaScript puzzle to solve, and no wait for an ad to
+# finish, which takes 3 to 14 seconds with the TV players.
+YOUTUBE_PLAYERS: tuple[list[str] | None, ...] = (["visionos"], None, ["tv_downgraded"])
+RETRY_WAITS = (1, 4)  # seconds before the second and third attempt
 
 # Problems that often go away on a second attempt. A private or deleted post is not one of them.
 _NETWORK = re.compile(r"timed? ?out|connection|reset by peer|IncompleteRead|bytes read|HTTP Error 5\d\d|resolve"
@@ -99,6 +101,8 @@ class Result:
     title: str
     performer: str | None
     files: list[MediaFile] = field(default_factory=list)
+    # Seconds spent on "queue", "ask" (the site's answer, with any retries), "download" and "convert".
+    timings: dict[str, float] = field(default_factory=dict)
 
     def cleanup(self) -> None:
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -234,6 +238,25 @@ class _Progress:
         self.report((item - 1 + part) / items)
 
 
+class _Timer:
+    """Splits one request into steps, using yt-dlp's progress messages."""
+
+    def __init__(self) -> None:
+        self.start = time.monotonic()
+        self.first = self.last = None
+
+    def hook(self, d: dict) -> None:
+        self.last = time.monotonic()
+        if self.first is None:
+            self.first = self.last
+
+    def timings(self) -> dict[str, float]:
+        end = time.monotonic()
+        first, last = self.first or end, self.last or end
+        steps = {"ask": first - self.start, "download": last - first, "convert": end - last}
+        return {name: round(seconds, 1) for name, seconds in steps.items()}
+
+
 def _base_opts(workdir: str, platform: str | None) -> dict:
     opts = {
         "quiet": True,
@@ -274,16 +297,20 @@ def _video_opts(workdir: str, platform: str | None, quality: int | None = None) 
     return opts
 
 
-def _audio_opts(workdir: str, platform: str | None) -> dict:
+def _audio_opts(workdir: str, platform: str | None, song: bool = False) -> dict:
+    """song=True keeps M4A as it is: Telegram plays it like MP3, and skipping the conversion saves seconds."""
     opts = _base_opts(workdir, platform)
     opts["playlistend"] = 1
     opts.update(
         {
-            "format": "bestaudio/best",
+            "format": "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best" if song else "bestaudio/best",
             "postprocessors": [
-                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": str(MP3_KBPS)},
+                {"key": "FFmpegExtractAudio", "preferredcodec": "m4a>m4a/mp3" if song else "mp3",
+                 "preferredquality": str(MP3_KBPS)},
                 {"key": "FFmpegMetadata"},
             ],
+            # The fastest MP3 setting. The file size stays the same.
+            "postprocessor_args": {"extractaudio+ffmpeg_o": ["-compression_level", "9"]},
         }
     )
     return opts
@@ -413,29 +440,33 @@ def _retrying(platform: str | None, what: str, action: Callable[[int], T]) -> T:
 
 
 def _download_sync(url: str, audio: bool, quality: int | None = None,
-                   progress: ProgressCallback | None = None) -> Result:
+                   progress: ProgressCallback | None = None, song: bool = False) -> Result:
+    timer = _Timer()
+
     def once(attempt: int) -> Result:
         try:
-            return _download_once(url, audio, quality, progress, attempt)
+            result = _download_once(url, audio, quality, progress, attempt, song, timer)
+            result.timings = timer.timings()
+            return result
         except DownloadFailed:
             _recent.drop(url)
+            timer.first = timer.last = None  # a failed attempt counts as time spent asking
             raise
 
     return _retrying(platform_of(url), url, once)
 
 
 def _download_once(url: str, audio: bool, quality: int | None, progress: ProgressCallback | None,
-                   attempt: int) -> Result:
+                   attempt: int, song: bool, timer: _Timer) -> Result:
     platform = platform_of(url)
     audio = audio or platform in AUDIO_ONLY
     if platform == "ok":
         url = url.replace("://m.ok.ru/", "://ok.ru/", 1)  # yt-dlp only knows the desktop address
     os.makedirs(config.download_dir, exist_ok=True)
     workdir = tempfile.mkdtemp(dir=config.download_dir)
-    opts = _audio_opts(workdir, platform) if audio else _video_opts(workdir, platform, quality)
+    opts = _audio_opts(workdir, platform, song) if audio else _video_opts(workdir, platform, quality)
     tracker = _Progress(progress) if progress else None
-    if tracker:
-        opts["progress_hooks"] = [tracker.hook]
+    opts["progress_hooks"] = [timer.hook, *([tracker.hook] if tracker else [])]
     try:
         if platform == "instagram" and not audio:
             info = _download_instagram(url, workdir, opts, tracker)
@@ -473,10 +504,16 @@ def _download_once(url: str, audio: bool, quality: int | None, progress: Progres
 
 
 async def download(url: str, audio: bool = False, quality: int | None = None,
-                   progress: ProgressCallback | None = None) -> Result:
-    """`progress` gets numbers from 0 to 1 while downloading. It is called from a worker thread."""
+                   progress: ProgressCallback | None = None, song: bool = False) -> Result:
+    """`progress` gets numbers from 0 to 1 while downloading. It is called from a worker thread.
+
+    song=True returns audio as M4A when the site has it, and as MP3 otherwise."""
+    asked = time.monotonic()
     async with _sem():
-        return await asyncio.to_thread(_download_sync, url, audio, quality, progress)
+        queued = round(time.monotonic() - asked, 1)
+        result = await asyncio.to_thread(_download_sync, url, audio or song, quality, progress, song)
+        result.timings = {"queue": queued, **result.timings}
+        return result
 
 
 def _selected_size(info: dict) -> int | None:
