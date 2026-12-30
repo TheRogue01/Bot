@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS cache (
     title      TEXT,
     created    INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS names (
+    name     TEXT PRIMARY KEY,
+    track_id TEXT NOT NULL,
+    duration INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS downloads (
     user_id  INTEGER NOT NULL,
     platform TEXT NOT NULL,
@@ -203,6 +208,17 @@ async def cache_put(key: str, file_id: str, media_type: str, title: str | None) 
 
 async def cache_drop(key: str) -> None:
     await _conn().execute("DELETE FROM cache WHERE key=?", (key,))
+    await _conn().commit()
+
+
+async def track_of(name: str) -> aiosqlite.Row | None:
+    """The track chosen earlier for a chart or recognized song. Another one would have to be uploaded again."""
+    async with _conn().execute("SELECT * FROM names WHERE name=?", (name.casefold(),)) as cur:
+        return await cur.fetchone()
+
+
+async def remember_track(name: str, track_id: str, duration: int) -> None:
+    await _conn().execute("INSERT OR REPLACE INTO names VALUES (?, ?, ?)", (name.casefold(), track_id, duration))
     await _conn().commit()
 
 

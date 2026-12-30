@@ -789,6 +789,73 @@ async def test_busy_recognition_says_so_and_tries_again(phone, world, monkeypatc
     assert phone.last.audio and len(world.downloads) == count, "the video in Telegram was used"
 
 
+def uploads(tg) -> int:
+    return sum(isinstance(getattr(m, kind, None), FSInputFile) for m in tg.log for kind in ("audio", "voice", "video"))
+
+
+@scenario
+async def test_a_song_is_uploaded_only_once(phone, world, monkeypatch):
+    """Uploads are the slowest step on a home connection."""
+    searched = []
+
+    async def search(query, limit=8):
+        searched.append(query)
+        return [downloader.Track(f"vid{len(searched):08d}", query, "Ch", 60)]  # a different video each time
+    monkeypatch.setattr(songs, "search_music", search)
+    music._named.clear()
+    phone.tg.files["v1"] = phone.tg.files["v2"] = world.clip
+    await phone.send(voice=Voice(file_id="v1", file_unique_id="once1", duration=3))
+    song = phone.last
+    assert song.audio and uploads(phone.tg) == 1
+
+    songs._known.clear()  # as after a restart
+    music._named.clear()
+    await phone.send(voice=Voice(file_id="v2", file_unique_id="once2", duration=3))
+    assert phone.last.audio and uploads(phone.tg) == 1 and len(searched) == 1
+
+    async def top(place):
+        return ["SHAKIRA - Waka <Waka>"]
+    monkeypatch.setattr(charts, "top_songs", top)
+    await phone.send("/top")
+    await phone.tap("1")
+    assert phone.last.audio and uploads(phone.tg) == 1, "a chart song that was recognized before"
+
+    await phone.raw_tap("fx:bass", song)
+    assert uploads(phone.tg) == 2
+    await phone.raw_tap("fx:bass", song)
+    assert uploads(phone.tg) == 2 and phone.last.audio
+
+    # A bad connection must not make the bot forget the file.
+    real, broken = phone.tg.make_request, []
+
+    async def flaky(bot, method, timeout=None):
+        if type(method).__name__ == "SendAudio" and broken:
+            raise broken.pop()
+        return await real(bot, method, timeout)
+    monkeypatch.setattr(phone.tg, "make_request", flaky)
+
+    def lost():
+        return TelegramNetworkError(method=None, message="Request timeout error")
+    broken[:] = [lost()]
+    await phone.send("/top")
+    top_card = phone.last
+    await phone.tap("1", top_card)
+    assert phone.last.audio and uploads(phone.tg) == 2
+    broken[:] = [lost(), lost()]
+    await phone.tap("1", top_card)
+    assert phone.labels() == ["🔄 Try again"]
+    await phone.tap("Try again")
+    assert phone.last.audio and uploads(phone.tg) == 2
+    broken[:] = [lost(), lost()]
+    await phone.raw_tap("fx:bass", song)
+    await phone.raw_tap("fx:bass", song)
+    assert phone.last.audio and uploads(phone.tg) == 2
+
+    broken[:] = [TelegramBadRequest(method=None, message="wrong file identifier")]
+    await phone.tap("1", top_card)
+    assert phone.last.audio and uploads(phone.tg) == 3, "a file Telegram lost is uploaded again"
+
+
 START = """
 import asyncio, sys
 from aiogram.exceptions import TelegramNetworkError, TelegramUnauthorizedError

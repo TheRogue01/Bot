@@ -25,16 +25,21 @@ router = Router(name="music")
 async def send_song(message: Message, bot: Bot, user_id: int, lang: str, song: str) -> None:
     """Find a song by name and send it."""
     started = time.monotonic()
-    try:
-        tracks = await songs.search(song, limit=1)
-    except Exception as e:  # noqa: BLE001
-        await report_failure(message, bot, "youtube", song, e, lang)
-        return
-    if not tracks:
-        await message.reply(t(lang, "no_results"))
-        return
-    songs.remember(tracks, name=song)
-    await process_link(message, bot, user_id, songs.address(tracks[0].video_id), lang, song=True,
+    if row := await db.track_of(song):
+        track = Track(row["track_id"], song, "", row["duration"])
+    else:
+        try:
+            tracks = await songs.search(song, limit=1)
+        except Exception as e:  # noqa: BLE001
+            await report_failure(message, bot, "youtube", song, e, lang)
+            return
+        if not tracks:
+            await message.reply(t(lang, "no_results"))
+            return
+        track = tracks[0]
+        await db.remember_track(song, track.video_id, track.duration)
+    songs.remember([track], name=song)
+    await process_link(message, bot, user_id, songs.address(track.video_id), lang, song=True,
                        search_seconds=time.monotonic() - started)
 
 
@@ -283,10 +288,12 @@ async def _convert(call: CallbackQuery, bot: Bot, lang: str, file, name: str, ac
     await call.answer(None if cached else t(lang, "fx_working"))
     if cached:
         try:
-            await send(cached["file_id"])
+            if await services.send_again(lambda: send(cached["file_id"]), key):
+                return
+        except Exception:  # noqa: BLE001
+            log.exception("Sending the %s version again failed", name)
+            await message.reply(t(lang, "failed"))
             return
-        except Exception:  # noqa: BLE001 - no longer valid; make it again
-            await db.cache_drop(key)
     try:
         async with services.UserJob(call.from_user.id) as free:
             if not free:
