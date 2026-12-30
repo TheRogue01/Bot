@@ -171,15 +171,19 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
         cached = await db.cache_get(key) or (await db.cache_get(f"{norm}|audio") if song else None)
         if not cached:
             return False
-        try:
-            await services.send_cached(message, cached, caption, markup)
-        except Exception:  # noqa: BLE001 - file_id expired; download again
-            await db.cache_drop(cached["key"])
+        if not await services.send_again(lambda: services.send_cached(message, cached, caption, markup), cached["key"]):
             return False
+        log.info("Sent %s (%s) from Telegram's own copy in %.1f s", url, "song" if song else kind,
+                 search_seconds + time.monotonic() - started)
         await db.log_download(user_id, platform, kind)
         return True
 
-    if await from_cache():
+    retry = "s" if song else "a" if audio else str(quality or "v")
+    try:
+        if await from_cache():
+            return
+    except Exception as e:  # noqa: BLE001
+        await report_failure(message, bot, platform, url, e, lang, quiet, retry=retry)
         return
 
     job = services.UserJob(user_id)
@@ -220,8 +224,7 @@ async def process_link(message: Message, bot: Bot, user_id: int, url: str, lang:
     except Exception as e:  # noqa: BLE001
         too_big = isinstance(e, TooBig) and by_setting
         if not too_big:
-            await report_failure(message, bot, platform, url, e, lang, quiet,
-                                 retry="s" if song else "a" if audio else str(quality or "v"))
+            await report_failure(message, bot, platform, url, e, lang, quiet, retry=retry)
     finally:
         if result:
             result.cleanup()

@@ -14,8 +14,6 @@ log = logging.getLogger(__name__)
 # YouTube address -> the song behind it, for songs people picked from a list.
 _known: OrderedDict[str, tuple[str, int]] = OrderedDict()
 
-_by_name: OrderedDict[str, Track] = OrderedDict()  # chart and recognized songs that were looked up before
-
 _EXTRAS = re.compile(r"\([^)]*\)|\[[^\]]*\]|\b(?:feat|ft)\b.*", re.IGNORECASE)
 # Changed versions of a song. Skipped unless the person asked for one.
 _VARIANT = re.compile(r"slowed|sped|speed|remix|rmx|mashup|nightcore|bass|reverb|cover|karaoke|instrumental|edit|mix\b"
@@ -74,16 +72,10 @@ def address(track_id: str) -> str:
 
 async def search(query: str, limit: int) -> list[Track]:
     """Songs from YouTube, or from SoundCloud when YouTube's search doesn't work."""
-    if limit == 1 and (known_track := _by_name.get(query)):
-        return [known_track]
     for attempt in range(2):
         try:
             tracks = await search_music(query, limit=limit)
             remember(tracks)
-            if limit == 1 and tracks:
-                _by_name[query] = tracks[0]
-                while len(_by_name) > 2000:
-                    _by_name.popitem(last=False)
             return tracks
         except Exception as e:  # noqa: BLE001
             log.warning("YouTube search failed (attempt %d) for %s: %s", attempt + 1, query, e)

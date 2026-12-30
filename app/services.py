@@ -2,9 +2,11 @@
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
 from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import (
     FSInputFile,
     InlineKeyboardMarkup,
@@ -158,6 +160,24 @@ def quality_keyboard(link_id: int, options: QualityList) -> InlineKeyboardMarkup
 
 def retry_keyboard(link_id: int, lang: str, what: str) -> InlineKeyboardMarkup:
     return keyboard([btn(t(lang, "retry_btn"), f"r:{link_id}:{what}", BLUE)])
+
+
+async def send_again(send: Callable[[], Awaitable], key: str) -> bool:
+    """Send a file that is already in Telegram, without uploading it. False if Telegram doesn't know it any more.
+
+    A lost connection says nothing about the file, so it stays remembered and only the request is repeated."""
+    for last_try in (False, True):
+        try:
+            await send()
+            return True
+        except TelegramBadRequest as e:
+            log.info("Telegram can't send %s again, so it will be uploaded: %s", key, e)
+            await db.cache_drop(key)
+            return False
+        except TelegramNetworkError:
+            if last_try:
+                raise
+    raise AssertionError("unreachable")
 
 
 async def send_cached(message: Message, row, caption: str, markup=None) -> Message:
